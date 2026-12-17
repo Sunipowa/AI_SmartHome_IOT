@@ -1,0 +1,39 @@
+services:
+  smart-home-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: smart-home-api
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      - TZ=Asia/Ho_Chi_Minh
+      - SMART_HOME_DB_PATH=/app/data/smart_home.db
+    volumes:
+      - smart_home_data:/app/data
+    extra_hosts:
+      # Cho phép container gọi Ollama chạy trực tiếp trên máy chủ Linux/Jetson (http://host.docker.internal:11434)
+      - "host.docker.internal:host-gateway"
+
+  # MQTT Broker nội bộ (tùy chọn): bật cùng lệnh `docker compose --profile mqtt up -d`
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: smart-home-mosquitto
+    profiles:
+      - mqtt
+    restart: unless-stopped
+    ports:
+      - "1883:1883"
+      - "9001:9001"
+    volumes:
+      - ./deploy/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto_data:/mosquitto/data
+      - mosquitto_log:/mosquitto/log
+
+volumes:
+  smart_home_data:
+  mosquitto_data:
+  mosquitto_log:

@@ -1,0 +1,31 @@
+# Môi trường Python & cache cục bộ
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# File cấu hình nhạy cảm (nạp qua env_file / biến môi trường khi chạy container)
+.env
+.env.*
+
+# Dữ liệu DB cũ, log & file tiến trình cục bộ
+smart_home.db
+smart_home.db-wal
+smart_home.db-shm
+*.log
+*.pid
+logs/
+
+# Công cụ & script riêng cho Windows
+bin/
+scripts/
+deploy/
+start_tunnel.ps1
+stop_tunnel.ps1
+
+# Hệ quản lý phiên bản & IDE
+.git/
+.gitignore
+.vscode/
+.idea/

@@ -1,0 +1,544 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Quản Gia AI — Smart Home</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Lớp phủ tối khi mở sidebar trên điện thoại -->
+    <div id="sidebarOverlay" class="sidebar-overlay" aria-hidden="true"></div>
+
+    <!-- ================================================================== -->
+    <!-- SIDEBAR TRÁI: Cuộc trò chuyện mới, Trạng thái, Cảm biến, Nút nhanh -->
+    <!-- ================================================================== -->
+    <aside id="sidebar" class="sidebar" aria-label="Bảng điều khiển Smart Home">
+      <div class="sidebar-header">
+        <div class="brand">
+          <span class="brand-sparkle" aria-hidden="true">✦</span>
+          <div class="brand-text">
+            <span class="brand-title">Smart Home</span>
+            <span class="brand-subtitle">Quản gia AI · IoT</span>
+          </div>
+        </div>
+        <button
+          id="closeSidebarBtn"
+          class="icon-btn mobile-only"
+          type="button"
+          title="Đóng bảng điều khiển"
+          aria-label="Đóng bảng điều khiển"
+        >
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M18 6L6 18M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+
+      <!-- Nút Tạo cuộc trò chuyện mới -->
+      <button id="newChatBtn" class="new-chat-btn" type="button">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M12 5v14M5 12h14" />
+        </svg>
+        <span>Cuộc trò chuyện mới</span>
+      </button>
+
+      <div class="sidebar-scroll">
+        <!-- Khu vực 0: Lịch sử trò chuyện (nhiều phiên từ SQLite) -->
+        <section class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Lịch sử trò chuyện</h2>
+            <button
+              id="refreshSessionsBtn"
+              class="mini-icon-btn"
+              type="button"
+              title="Làm mới danh sách trò chuyện"
+              aria-label="Làm mới danh sách trò chuyện"
+            >
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                <polyline points="21 3 21 9 15 9" />
+              </svg>
+            </button>
+          </div>
+          <div id="sessionsList" class="sessions-list">
+            <span class="control-meta">Chưa có cuộc trò chuyện nào được lưu.</span>
+          </div>
+        </section>
+
+        <!-- Khu vực 1: Trạng thái hệ thống -->
+        <section class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Trạng thái hệ thống</h2>
+            <button
+              id="refreshHealthBtn"
+              class="mini-icon-btn"
+              type="button"
+              title="Làm mới trạng thái"
+              aria-label="Làm mới trạng thái"
+            >
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                <polyline points="21 3 21 9 15 9" />
+              </svg>
+            </button>
+          </div>
+          <div class="status-grid">
+            <div class="status-item">
+              <span id="dotFastapi" class="status-dot status-pending"></span>
+              <span class="status-name">FastAPI</span>
+              <span id="textFastapi" class="status-value">Đang kiểm tra</span>
+            </div>
+            <div class="status-item">
+              <span id="dotOllama" class="status-dot status-pending"></span>
+              <span class="status-name">Ollama AI</span>
+              <span id="textOllama" class="status-value">Đang kiểm tra</span>
+            </div>
+            <div class="status-item">
+              <span id="dotMqtt" class="status-dot status-pending"></span>
+              <span class="status-name">Hệ thống thiết bị</span>
+              <span id="textMqtt" class="status-value">Đang kiểm tra</span>
+            </div>
+            <div class="status-item">
+              <span id="dotWs" class="status-dot status-pending"></span>
+              <span class="status-name">WebSocket</span>
+              <span id="textWs" class="status-value">Đang kết nối</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Khu vực 2: Cảm biến thời gian thực -->
+        <section class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Cảm biến thời gian thực</h2>
+            <span class="live-badge">LIVE</span>
+          </div>
+          <div id="sensorGrid" class="sensor-grid">
+            <div class="sensor-card" data-sensor-card="yard-temp">
+              <div class="sensor-label">🌡 Nhiệt độ · Sân</div>
+              <div id="sensorYardTemp" class="sensor-val">-- °C</div>
+            </div>
+            <div class="sensor-card" data-sensor-card="kitchen-gas">
+              <div class="sensor-label">🔥 Khí gas · Bếp</div>
+              <div id="sensorKitchenGas" class="sensor-val">--</div>
+            </div>
+            <div class="sensor-card" data-sensor-card="balcony-light">
+              <div class="sensor-label">☀ Ánh sáng · Ban công</div>
+              <div id="sensorBalconyLight" class="sensor-val">--</div>
+            </div>
+            <div class="sensor-card" data-sensor-card="balcony-pir">
+              <div class="sensor-label">🚶 PIR · Ban công</div>
+              <div id="sensorBalconyPir" class="sensor-val">--</div>
+            </div>
+            <div class="sensor-card" data-sensor-card="living-pir">
+              <div class="sensor-label">🚶 PIR · Phòng khách</div>
+              <div id="sensorLivingPir" class="sensor-val">--</div>
+            </div>
+            <div class="sensor-card" data-sensor-card="bedroom-pir">
+              <div class="sensor-label">🚶 PIR · Phòng ngủ</div>
+              <div id="sensorBedroomPir" class="sensor-val">--</div>
+            </div>
+            <!-- Thẻ cảm biến mới 1: Ánh sáng CDS -->
+            <div class="sensor-card sensor-card-wide sensor-cds-unknown" data-sensor-card="cds-light">
+              <div class="sensor-card-top">
+                <span class="sensor-label">
+                  <span id="cdsLightIcon" class="sensor-dynamic-icon" aria-hidden="true">🌗</span>
+                  Cảm biến Ánh sáng (CDS)
+                </span>
+                <span id="cdsLightValue" class="sensor-chip-val">--</span>
+              </div>
+              <div id="cdsLightStatus" class="sensor-val sensor-status-text">Chưa có dữ liệu</div>
+              <div id="cdsLightUpdated" class="sensor-time">Cập nhật: Chưa có</div>
+            </div>
+            <!-- Thẻ cảm biến mới 2: Rung chấn - Động đất SW-420 -->
+            <div class="sensor-card sensor-card-wide sensor-sw420-ok" data-sensor-card="sw420-vibration">
+              <div class="sensor-card-top">
+                <span class="sensor-label">
+                  <span id="sw420Icon" class="sensor-dynamic-icon" aria-hidden="true">〰️</span>
+                  Cảm biến Rung · Động đất (SW-420)
+                </span>
+              </div>
+              <div id="sw420Status" class="sensor-val sensor-status-text">Ổn định</div>
+              <div id="sw420Updated" class="sensor-time">Cập nhật: Chưa có</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Khu vực 3: Cài đặt giọng nói (STT & TTS) -->
+        <section class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Giọng nói (Voice AI)</h2>
+          </div>
+          <div class="control-list">
+            <div class="control-card">
+              <div class="control-row">
+                <div class="control-info">
+                  <span class="control-name">🎙 Tự gửi sau khi nói</span>
+                  <span class="control-meta">Dứt câu tự gửi tới AI</span>
+                </div>
+                <label class="switch" aria-label="Bật hoặc tắt tự gửi sau khi nói">
+                  <input id="toggleAutoSendVoice" type="checkbox" checked />
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+            <div class="control-card">
+              <div class="control-row">
+                <div class="control-info">
+                  <span class="control-name">🔊 Tự đọc phản hồi</span>
+                  <span class="control-meta">AI tự phát âm tiếng Việt</span>
+                </div>
+                <label class="switch" aria-label="Bật hoặc tắt tự đọc phản hồi">
+                  <input id="toggleAutoSpeak" type="checkbox" checked />
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+            <div class="control-card">
+              <div class="control-info">
+                <span class="control-name">🗣 Giọng đọc Quản gia</span>
+                <select id="selectVoiceModel" class="voice-select" aria-label="Chọn giọng đọc AI">
+                  <option value="vi-VN-NamMinhNeural">Quản gia Nam (Nam Minh)</option>
+                  <option value="vi-VN-HoaiMyNeural">Trợ lý Nữ (Hoài My)</option>
+                  <option value="browser">Giọng mặc định trình duyệt</option>
+                </select>
+              </div>
+              <div class="fan-slider-row">
+                <span class="control-meta">Tốc độ</span>
+                <input
+                  id="rangeSpeechRate"
+                  class="range-input"
+                  type="range"
+                  min="0.90"
+                  max="1.25"
+                  step="0.05"
+                  value="1.05"
+                  aria-label="Tốc độ giọng đọc"
+                />
+                <span id="rangeSpeechRateVal" class="range-val">1.05x</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Khu vực 3.5: Bảng điều khiển AI Tự trị -->
+        <section class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">AI Tự trị (Autonomy)</h2>
+          </div>
+          <div class="control-list">
+            <div class="control-card">
+              <div class="control-row">
+                <div class="control-info">
+                  <span class="control-name">🤖 AI Tự động theo thói quen</span>
+                  <span class="control-meta">Tự bật/tắt đèn, quạt đúng giờ</span>
+                </div>
+                <label class="switch" aria-label="Bật hoặc tắt AI tự động theo thói quen">
+                  <input id="toggleAutoMode" type="checkbox" checked />
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+            <div class="control-card">
+              <div class="control-row">
+                <div class="control-info">
+                  <span class="control-name">🛡 Chế độ Vắng nhà (Chống trộm)</span>
+                  <span class="control-meta">Cảnh báo ngay khi có người</span>
+                </div>
+                <label class="switch" aria-label="Bật hoặc tắt chế độ vắng nhà">
+                  <input id="toggleAwayMode" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+            <div class="control-card">
+              <div class="autonomy-actions-row">
+                <button id="btnTrainRoutines" class="train-btn" type="button">
+                  ⚡ Học thói quen ngay
+                </button>
+              </div>
+              <div id="routinesList" class="routines-list">
+                <span class="control-meta">Chưa có thói quen nào được học.</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Khu vực 4: Điều khiển nhanh thủ công -->
+        <section class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Điều khiển nhanh</h2>
+          </div>
+
+          <div class="control-list">
+            <!-- Quạt bếp (Bật/tắt + thanh trượt tốc độ PWM 0-100%) -->
+            <div class="control-card control-card-fan">
+              <div class="control-row">
+                <div class="control-info">
+                  <span class="control-name">🌀 Quạt bếp</span>
+                  <span id="kitchenFanMeta" class="control-meta">Đang tắt · 0%</span>
+                </div>
+                <label class="switch" aria-label="Bật hoặc tắt quạt bếp">
+                  <input id="toggleKitchenFan" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div class="fan-slider-row">
+                <input
+                  id="rangeKitchenFan"
+                  class="range-input"
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="5"
+                  value="0"
+                  aria-label="Tốc độ quạt bếp"
+                />
+                <span id="rangeKitchenFanVal" class="range-val">0%</span>
+              </div>
+            </div>
+
+            <!-- Đèn phòng khách -->
+            <div class="control-card">
+              <div class="control-row">
+                <div class="control-info">
+                  <span class="control-name">💡 Đèn phòng khách</span>
+                  <span id="livingLightMeta" class="control-meta">Đang tắt</span>
+                </div>
+                <label class="switch" aria-label="Bật hoặc tắt đèn phòng khách">
+                  <input id="toggleLivingLight" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+
+            <!-- Đèn bếp -->
+            <div class="control-card">
+              <div class="control-row">
+                <div class="control-info">
+                  <span class="control-name">💡 Đèn bếp</span>
+                  <span id="kitchenLightMeta" class="control-meta">Đang tắt</span>
+                </div>
+                <label class="switch" aria-label="Bật hoặc tắt đèn bếp">
+                  <input id="toggleKitchenLight" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+
+            <!-- Quạt thông gió phòng tắm -->
+            <div class="control-card">
+              <div class="control-row">
+                <div class="control-info">
+                  <span class="control-name">💨 Quạt phòng tắm</span>
+                  <span id="bathroomFanMeta" class="control-meta">Đang tắt</span>
+                </div>
+                <label class="switch" aria-label="Bật hoặc tắt quạt phòng tắm">
+                  <input id="toggleBathroomFan" type="checkbox" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+
+            <!-- Cổng chính (có xác nhận an toàn khi Mở cổng) -->
+            <div class="control-card control-card-gate">
+              <div class="control-row">
+                <div class="control-info">
+                  <span class="control-name">🚪 Cổng chính</span>
+                  <span id="gateDoorMeta" class="control-meta">Đang đóng</span>
+                </div>
+                <div class="gate-actions">
+                  <button id="btnOpenGate" class="gate-btn gate-btn-open" type="button">Mở</button>
+                  <button id="btnCloseGate" class="gate-btn gate-btn-close" type="button">Đóng</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Chân Sidebar: Chuyển chế độ Sáng/Tối & Session -->
+      <div class="sidebar-footer">
+        <button id="themeToggleBtn" class="theme-btn" type="button">
+          <span id="themeIcon" aria-hidden="true">☀️</span>
+          <span id="themeLabel">Chế độ sáng</span>
+        </button>
+        <span id="sessionBadge" class="session-badge" title="Phiên trò chuyện hiện tại">
+          Phiên: default
+        </span>
+      </div>
+    </aside>
+
+    <!-- ================================================================== -->
+    <!-- VÙNG TRÒ CHUYỆN CHÍNH PHONG CÁCH GEMINI                            -->
+    <!-- ================================================================== -->
+    <main class="chat-main">
+      <!-- Thanh tiêu đề trên cùng -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button
+            id="openSidebarBtn"
+            class="icon-btn"
+            type="button"
+            title="Mở/thu gọn bảng điều khiển"
+            aria-label="Mở hoặc thu gọn bảng điều khiển"
+          >
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="3" y1="6" x2="21" y2="6" />
+              <line x1="3" y1="12" x2="21" y2="12" />
+              <line x1="3" y1="18" x2="21" y2="18" />
+            </svg>
+          </button>
+          <div class="topbar-title-group">
+            <h1 class="topbar-title">Quản gia AI</h1>
+            <span id="modelPill" class="model-pill">smart-butler</span>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <button
+            id="topbarSpeakBtn"
+            class="voice-pill-btn active"
+            type="button"
+            title="Bật/tắt tự đọc phản hồi bằng giọng nói"
+            aria-label="Bật hoặc tắt tự đọc phản hồi"
+            aria-pressed="true"
+          >
+            <span id="topbarSpeakIcon" aria-hidden="true">🔊</span>
+            <span id="topbarSpeakLabel" class="voice-pill-label">Tự đọc</span>
+          </button>
+          <button
+            id="topbarThemeBtn"
+            class="icon-btn"
+            type="button"
+            title="Đổi giao diện Sáng/Tối"
+            aria-label="Đổi giao diện Sáng/Tối"
+          >
+            <span id="topbarThemeIcon">☀️</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Thanh cảnh báo khẩn cấp nổi bật (Autonomy Safety Alert) -->
+      <div id="emergencyBanner" class="emergency-banner hidden" role="alert" aria-live="assertive">
+        <span class="emergency-icon" aria-hidden="true">🚨</span>
+        <span id="emergencyText" class="emergency-text"></span>
+        <button
+          id="dismissEmergencyBtn"
+          class="emergency-close-btn"
+          type="button"
+          aria-label="Đóng cảnh báo"
+        >
+          Đã rõ
+        </button>
+      </div>
+
+      <!-- Danh sách tin nhắn & Màn hình chào -->
+      <section id="chatViewport" class="chat-viewport" aria-live="polite">
+        <!-- Trạng thái chào mừng khi chưa có tin nhắn -->
+        <div id="welcomeView" class="welcome-view">
+          <div class="welcome-sparkle" aria-hidden="true">✦</div>
+          <h2 class="welcome-heading">Xin chào bạn</h2>
+          <p class="welcome-subtext">
+            Tôi là Trợ lý Quản gia AI đồng hành cùng ngôi nhà thông minh của bạn. Hãy nhập yêu cầu bằng tiếng Việt hoặc chọn nhanh một lệnh bên dưới.
+          </p>
+          <div class="suggestion-grid">
+            <button
+              class="suggestion-chip"
+              type="button"
+              data-prompt="Bật quạt bếp mức 60 giúp tôi"
+            >
+              <span class="chip-icon">🌀</span>
+              <span class="chip-text">Bật quạt bếp mức 60</span>
+            </button>
+            <button
+              class="suggestion-chip"
+              type="button"
+              data-prompt="Kiểm tra khí gas ở bếp giúp tôi"
+            >
+              <span class="chip-icon">🔥</span>
+              <span class="chip-text">Kiểm tra khí gas ở bếp</span>
+            </button>
+            <button
+              class="suggestion-chip"
+              type="button"
+              data-prompt="Mở cổng cho khách vào nhà"
+            >
+              <span class="chip-icon">🚪</span>
+              <span class="chip-text">Mở cổng cho khách</span>
+            </button>
+            <button
+              class="suggestion-chip"
+              type="button"
+              data-prompt="Tắt đèn phòng khách đi"
+            >
+              <span class="chip-icon">💡</span>
+              <span class="chip-text">Tắt đèn phòng khách</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Luồng tin nhắn -->
+        <div id="messagesContainer" class="messages-container"></div>
+      </section>
+
+      <!-- Thanh nhập liệu bo tròn (pill-shaped) cố định dưới đáy -->
+      <footer class="composer-wrap">
+        <div id="listeningBanner" class="listening-banner hidden" aria-live="polite">
+          <span class="listening-dot" aria-hidden="true"></span>
+          <span id="listeningText">Đang lắng nghe... Hãy nói lệnh tiếng Việt</span>
+        </div>
+        <form id="chatForm" class="composer-pill" autocomplete="off">
+          <textarea
+            id="chatInput"
+            class="composer-input"
+            rows="1"
+            placeholder="Nhắn hoặc bấm Micro nói cho Quản gia AI..."
+            aria-label="Nhập câu lệnh cho Quản gia AI"
+          ></textarea>
+          <button
+            id="micBtn"
+            class="mic-btn"
+            type="button"
+            title="Nhấn để nói tiếng Việt (Micro)"
+            aria-label="Nhấn để nói bằng giọng nói"
+            aria-pressed="false"
+          >
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+              <line x1="12" y1="19" x2="12" y2="22" />
+            </svg>
+          </button>
+          <button
+            id="sendBtn"
+            class="send-btn"
+            type="submit"
+            title="Gửi tin nhắn (Enter)"
+            aria-label="Gửi tin nhắn"
+            disabled
+          >
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+              <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" />
+            </svg>
+          </button>
+        </form>
+        <p class="composer-hint">
+          Nhấn <kbd>Enter</kbd> để gửi · <kbd>Shift + Enter</kbd> để xuống dòng · Bấm 🎙 để ra lệnh giọng nói tiếng Việt
+        </p>
+      </footer>
+    </main>
+  </div>
+
+  <!-- Toast thông báo nổi -->
+  <div id="toastContainer" class="toast-container" aria-live="assertive"></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

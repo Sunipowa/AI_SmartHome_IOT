@@ -1,0 +1,22 @@
+[Unit]
+Description=AI Smart Home Backend (FastAPI + MQTT + Autonomy Layer)
+After=network-online.target ollama.service mosquitto.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Thay 'ubuntu' và đường dẫn WorkingDirectory/ExecStart cho khớp máy chủ Linux hoặc Jetson Orin Nano của bạn
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/ai-smarthome/smart-home-backend
+EnvironmentFile=/opt/ai-smarthome/smart-home-backend/.env
+Environment=PYTHONUNBUFFERED=1
+Environment=TZ=Asia/Ho_Chi_Minh
+ExecStart=/opt/ai-smarthome/smart-home-backend/.venv/bin/uvicorn main:app --host 0.0.0.0 --port 8000
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,9 @@
+fastapi
+uvicorn
+requests
+paho-mqtt
+pydantic
+python-dotenv
+websockets
+ddgs
+edge-tts
