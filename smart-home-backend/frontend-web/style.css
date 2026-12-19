@@ -1930,3 +1930,243 @@ textarea {
     opacity: 1;
   }
 }
+
+/* ==========================================================================
+   Embed Mode (?embed=true) — Gọn đẹp cho khung Widget nhúng (380px–420px)
+   ========================================================================== */
+
+.embed-only {
+  display: none !important;
+}
+
+body.embed-mode {
+  overflow-x: hidden;
+}
+
+body.embed-mode .embed-only {
+  display: inline-flex !important;
+}
+
+body.embed-mode .embed-subbar.embed-only {
+  display: flex !important;
+}
+
+body.embed-mode .embed-schedules-drawer.embed-only {
+  display: block !important;
+}
+
+body.embed-mode .embed-schedules-drawer.hidden {
+  display: none !important;
+}
+
+body.embed-mode #sidebar,
+body.embed-mode #sidebarOverlay,
+body.embed-mode #openSidebarBtn,
+body.embed-mode #modelPill,
+body.embed-mode .composer-hint {
+  display: none !important;
+}
+
+body.embed-mode .app-shell,
+body.embed-mode .chat-main {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+body.embed-mode .topbar {
+  padding: 8px 10px;
+  min-height: 50px;
+  gap: 6px;
+}
+
+body.embed-mode .topbar-left,
+body.embed-mode .topbar-right {
+  gap: 4px;
+  min-width: 0;
+}
+
+body.embed-mode .topbar-title {
+  font-size: 14.5px;
+  white-space: nowrap;
+}
+
+body.embed-mode .embed-brand-logo {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+  border-radius: 6px;
+  padding: 2px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  filter: invert(1) brightness(1.08);
+  flex-shrink: 0;
+}
+
+[data-theme="light"] body.embed-mode .embed-brand-logo,
+body.embed-mode[data-theme="light"] .embed-brand-logo {
+  filter: none;
+}
+
+body.embed-mode .voice-pill-btn {
+  padding: 5px 8px;
+  font-size: 12px;
+}
+
+body.embed-mode .voice-pill-label {
+  display: none;
+}
+
+body.embed-mode .icon-btn {
+  width: 32px;
+  height: 32px;
+}
+
+body.embed-mode .embed-subbar {
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--bg-sidebar);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+body.embed-mode .embed-session-select {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+  cursor: pointer;
+}
+
+body.embed-mode .embed-session-select:focus {
+  border-color: var(--accent-primary);
+}
+
+body.embed-mode .embed-mini-btn {
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  transition: background var(--transition), border-color var(--transition);
+}
+
+body.embed-mode .embed-mini-btn:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--accent-border);
+}
+
+body.embed-mode .embed-mini-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-blue);
+}
+
+body.embed-mode .embed-schedules-drawer {
+  padding: 8px 10px;
+  background: var(--bg-sidebar);
+  border-bottom: 1px solid var(--border-subtle);
+  max-height: 150px;
+  overflow-y: auto;
+  flex-shrink: 0;
+}
+
+body.embed-mode .chat-viewport {
+  padding: 12px 10px 10px;
+  overflow-x: hidden;
+}
+
+body.embed-mode .welcome-view {
+  padding: 14px 6px;
+  gap: 10px;
+}
+
+body.embed-mode .welcome-logo-slot {
+  width: 56px;
+  height: 52px;
+}
+
+body.embed-mode .welcome-logo-img {
+  width: 44px;
+  height: 44px;
+}
+
+body.embed-mode .welcome-heading {
+  font-size: 21px;
+}
+
+body.embed-mode .welcome-subtext {
+  font-size: 13px;
+  margin-bottom: 4px;
+}
+
+body.embed-mode .suggestion-grid {
+  grid-template-columns: 1fr;
+  gap: 7px;
+}
+
+body.embed-mode .suggestion-chip {
+  padding: 10px 12px;
+  font-size: 13px;
+}
+
+body.embed-mode .messages-container {
+  gap: 14px;
+}
+
+body.embed-mode .message-body {
+  max-width: 92%;
+}
+
+body.embed-mode .message-bubble {
+  padding: 10px 13px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+body.embed-mode .role-assistant .message-bubble {
+  padding: 2px 2px;
+}
+
+body.embed-mode .composer-wrap {
+  padding: 6px 10px 10px;
+}
+
+body.embed-mode .composer-pill {
+  padding: 6px 8px 6px 14px;
+  gap: 6px;
+}
+
+body.embed-mode .composer-input {
+  font-size: 14px;
+  padding: 5px 0;
+}
+
+body.embed-mode .send-btn,
+body.embed-mode .mic-btn {
+  width: 36px;
+  height: 36px;
+}
+
+body.embed-mode .toast-container {
+  top: 56px;
+  right: 8px;
+  left: 8px;
+  max-width: none;
+}

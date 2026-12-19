@@ -20,6 +20,16 @@
   const API_BASE = isFileProtocol ? "http://localhost:8000" : window.location.origin;
   const WS_BASE = API_BASE.replace(/^https:/i, "wss:").replace(/^http:/i, "ws:");
   const WS_URL = `${WS_BASE}/ws/sensors`;
+  const isEmbedMode = new URLSearchParams(window.location.search).get("embed") === "true";
+
+  function postToParent(payload) {
+    if (!window.parent || window.parent === window) return;
+    try {
+      window.parent.postMessage({ source: "smart-butler", ...payload }, "*");
+    } catch (err) {
+      console.error("[EMBED POSTMESSAGE ERROR]", err);
+    }
+  }
 
   // Quản lý session_id & tùy chọn giọng nói trong localStorage
   const SESSION_STORAGE_KEY = "smart_home_session_id";
@@ -93,6 +103,8 @@
 
   const ROUTE_META = {
     local_iot: { label: "🏠 Local IoT", cls: "route-local-iot" },
+    cloud_gemini_iot: { label: "🏠 Gemini IoT", cls: "route-gemini" },
+    cloud_groq_iot: { label: "🏠 Groq IoT", cls: "route-groq" },
     cloud_gemini: { label: "☀ Gemini AI", cls: "route-gemini" },
     cloud_groq: { label: "⚡ Groq AI", cls: "route-groq" },
     local_fallback: { label: "💻 Local Fallback", cls: "route-fallback" },
@@ -203,6 +215,15 @@
     chatInput: document.getElementById("chatInput"),
     sendBtn: document.getElementById("sendBtn"),
     toastContainer: document.getElementById("toastContainer"),
+
+    embedExpandBtn: document.getElementById("embedExpandBtn"),
+    embedCloseBtn: document.getElementById("embedCloseBtn"),
+    embedSessionSelect: document.getElementById("embedSessionSelect"),
+    embedNewChatBtn: document.getElementById("embedNewChatBtn"),
+    embedSchedulesBtn: document.getElementById("embedSchedulesBtn"),
+    embedSchedulesCount: document.getElementById("embedSchedulesCount"),
+    embedSchedulesDrawer: document.getElementById("embedSchedulesDrawer"),
+    embedSchedulesList: document.getElementById("embedSchedulesList"),
   };
 
   let isSending = false;
@@ -952,6 +973,12 @@
     );
 
     showToast(text, "error");
+    postToParent({
+      type: "ALERT",
+      level: "urgent",
+      alertType: msg.alert_type || msg.sensor || "emergency",
+      message: text,
+    });
     fetchChatSessions();
 
     if (autoSpeakReply) {
@@ -970,6 +997,12 @@
       route: msg.route || "autonomy_safety",
     });
     showToast(text, "error");
+    postToParent({
+      type: "ALERT",
+      level: "urgent",
+      alertType: msg.alert_type || "security",
+      message: text,
+    });
     if (autoSpeakReply) {
       speakText(text, rendered.speakBtn, { interrupt: true, isAuto: true });
     }
@@ -1036,6 +1069,12 @@
       suggestion: msg.suggested_action || null,
     });
     showToast(text, "warn");
+    postToParent({
+      type: "ALERT",
+      level: "info",
+      alertType: msg.alert_type || "sensor_alert",
+      message: text,
+    });
     fetchChatSessions();
     if (autoSpeakReply) {
       speakText(text, rendered.speakBtn, { interrupt: false, isAuto: true });
@@ -1052,6 +1091,12 @@
       timestampHcm: msg.timestamp_hcm || "",
     });
     showToast(text, "success");
+    postToParent({
+      type: "ALERT",
+      level: "info",
+      alertType: "schedule_executed",
+      message: text,
+    });
     fetchSchedules();
     fetchChatSessions();
     if (autoSpeakReply) {
@@ -1059,19 +1104,15 @@
     }
   }
 
-  function renderSchedulesList(tasks) {
-    if (!els.schedulesList) return;
-    const list = Array.isArray(tasks) ? tasks : [];
-    if (els.schedulesCount) {
-      els.schedulesCount.textContent = String(list.length);
-    }
-    els.schedulesList.innerHTML = "";
+  function _populateSchedulesContainer(container, list) {
+    if (!container) return;
+    container.innerHTML = "";
 
     if (list.length === 0) {
       const empty = document.createElement("span");
       empty.className = "control-meta";
       empty.textContent = "Chưa có lịch hẹn nào đang chờ.";
-      els.schedulesList.appendChild(empty);
+      container.appendChild(empty);
       return;
     }
 
@@ -1104,8 +1145,20 @@
 
       item.appendChild(main);
       item.appendChild(cancelBtn);
-      els.schedulesList.appendChild(item);
+      container.appendChild(item);
     });
+  }
+
+  function renderSchedulesList(tasks) {
+    const list = Array.isArray(tasks) ? tasks : [];
+    if (els.schedulesCount) {
+      els.schedulesCount.textContent = String(list.length);
+    }
+    if (els.embedSchedulesCount) {
+      els.embedSchedulesCount.textContent = String(list.length);
+    }
+    _populateSchedulesContainer(els.schedulesList, list);
+    _populateSchedulesContainer(els.embedSchedulesList, list);
   }
 
   async function fetchSchedules() {
@@ -2323,9 +2376,37 @@
     return `${m[4]}:${m[5]} · ${m[3]}/${m[2]}`;
   }
 
+  function syncEmbedSessionSelect(sessions, currentSid) {
+    if (!els.embedSessionSelect) return;
+    const list = Array.isArray(sessions) ? sessions : [];
+    els.embedSessionSelect.innerHTML = "";
+
+    let hasCurrent = false;
+    list.forEach((sess) => {
+      const opt = document.createElement("option");
+      opt.value = sess.session_id;
+      const label = (sess.title || sess.session_id || "").slice(0, 40);
+      opt.textContent = `${label} (${sess.message_count ?? 0})`;
+      if (sess.session_id === currentSid) {
+        opt.selected = true;
+        hasCurrent = true;
+      }
+      els.embedSessionSelect.appendChild(opt);
+    });
+
+    if (!hasCurrent) {
+      const currentOpt = document.createElement("option");
+      currentOpt.value = currentSid;
+      currentOpt.textContent = "Cuộc trò chuyện hiện tại";
+      currentOpt.selected = true;
+      els.embedSessionSelect.insertBefore(currentOpt, els.embedSessionSelect.firstChild);
+    }
+  }
+
   function renderSessionsList(sessions) {
-    if (!els.sessionsList) return;
     const currentSid = getSessionId();
+    syncEmbedSessionSelect(sessions, currentSid);
+    if (!els.sessionsList) return;
     els.sessionsList.innerHTML = "";
 
     if (!Array.isArray(sessions) || sessions.length === 0) {
@@ -2609,9 +2690,47 @@
     });
 
     bindManualControls();
+
+    // Điều khiển riêng cho chế độ nhúng (?embed=true)
+    if (els.embedExpandBtn) {
+      els.embedExpandBtn.addEventListener("click", () => {
+        postToParent({ type: "TOGGLE_EXPAND" });
+      });
+    }
+    if (els.embedCloseBtn) {
+      els.embedCloseBtn.addEventListener("click", () => {
+        postToParent({ type: "CLOSE" });
+      });
+    }
+    if (els.embedSessionSelect) {
+      els.embedSessionSelect.addEventListener("change", () => {
+        const nextSid = els.embedSessionSelect.value;
+        if (nextSid && nextSid !== getSessionId()) {
+          switchSession(nextSid);
+        }
+      });
+    }
+    if (els.embedNewChatBtn) {
+      els.embedNewChatBtn.addEventListener("click", () => {
+        stopSpeaking();
+        resetConversation();
+      });
+    }
+    if (els.embedSchedulesBtn && els.embedSchedulesDrawer) {
+      els.embedSchedulesBtn.addEventListener("click", () => {
+        const isOpen = !els.embedSchedulesDrawer.classList.contains("hidden");
+        els.embedSchedulesDrawer.classList.toggle("hidden", isOpen);
+        els.embedSchedulesBtn.classList.toggle("active", !isOpen);
+        els.embedSchedulesBtn.setAttribute("aria-expanded", String(!isOpen));
+        if (!isOpen) fetchSchedules();
+      });
+    }
   }
 
   function init() {
+    if (isEmbedMode) {
+      document.body.classList.add("embed-mode");
+    }
     const savedTheme = localStorage.getItem(THEME_STORAGE_KEY) || "dark";
     applyTheme(savedTheme);
     syncVoiceSettingsUI();

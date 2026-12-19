@@ -11,9 +11,14 @@
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./style.css?v=3" />
+  <link rel="stylesheet" href="./style.css?v=4" />
 </head>
 <body>
+  <script>
+    if (new URLSearchParams(window.location.search).get("embed") === "true") {
+      document.body.classList.add("embed-mode");
+    }
+  </script>
   <div class="app-shell">
     <!-- Lớp phủ tối khi mở sidebar trên điện thoại -->
     <div id="sidebarOverlay" class="sidebar-overlay" aria-hidden="true"></div>
@@ -439,6 +444,12 @@
             </svg>
           </button>
           <div class="topbar-title-group">
+            <img
+              src="/app/logo.png?v=3"
+              alt="Smart Home"
+              class="embed-brand-logo embed-only"
+              onerror="this.style.display='none';"
+            />
             <h1 class="topbar-title">Quản gia AI</h1>
             <span id="modelPill" class="model-pill">smart-butler</span>
           </div>
@@ -475,8 +486,69 @@
           >
             <span id="topbarThemeIcon">☀️</span>
           </button>
+          <button
+            id="embedExpandBtn"
+            class="icon-btn embed-only"
+            type="button"
+            title="Phóng to / Thu gọn"
+            aria-label="Phóng to hoặc thu gọn khung trợ lý"
+          >
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="15 3 21 3 21 9" />
+              <polyline points="9 21 3 21 3 15" />
+              <line x1="21" y1="3" x2="14" y2="10" />
+              <line x1="3" y1="21" x2="10" y2="14" />
+            </svg>
+          </button>
+          <button
+            id="embedCloseBtn"
+            class="icon-btn embed-only"
+            type="button"
+            title="Đóng khung trợ lý"
+            aria-label="Đóng khung trợ lý"
+          >
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18 6L6 18M6 6l12 12" />
+            </svg>
+          </button>
         </div>
       </header>
+
+      <!-- Thanh tiện ích gọn chỉ hiện trong chế độ nhúng (?embed=true): Lịch sử dropdown, Tạo mới, Lịch hẹn -->
+      <div class="embed-subbar embed-only" aria-label="Tiện ích nhanh trợ lý">
+        <select
+          id="embedSessionSelect"
+          class="embed-session-select"
+          aria-label="Chọn cuộc trò chuyện"
+          title="Lịch sử cuộc trò chuyện"
+        >
+          <option value="default">Cuộc trò chuyện hiện tại</option>
+        </select>
+        <button
+          id="embedNewChatBtn"
+          class="embed-mini-btn"
+          type="button"
+          title="Cuộc trò chuyện mới"
+          aria-label="Cuộc trò chuyện mới"
+        >
+          + Mới
+        </button>
+        <button
+          id="embedSchedulesBtn"
+          class="embed-mini-btn"
+          type="button"
+          title="Xem lịch hẹn đang chờ"
+          aria-label="Xem lịch hẹn đang chờ"
+          aria-expanded="false"
+        >
+          ⏰ <span id="embedSchedulesCount">0</span>
+        </button>
+      </div>
+      <div id="embedSchedulesDrawer" class="embed-schedules-drawer embed-only hidden">
+        <div id="embedSchedulesList" class="schedules-list">
+          <span class="control-meta">Chưa có lịch hẹn nào đang chờ.</span>
+        </div>
+      </div>
 
       <!-- Thanh cảnh báo khẩn cấp nổi bật (Autonomy Safety Alert) -->
       <div id="emergencyBanner" class="emergency-banner hidden" role="alert" aria-live="assertive">
@@ -615,6 +687,6 @@
   <!-- Phần tử phát âm thanh cố định duy nhất cho Quản gia AI -->
   <audio id="butlerAudio" playsinline preload="auto"></audio>
 
-  <script src="./app.js?v=6"></script>
+  <script src="./app.js?v=7"></script>
 </body>
 </html>
