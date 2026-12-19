@@ -39,6 +39,58 @@ DEFAULT_BUTLER_SYSTEM_PROMPT = (
 )
 
 
+# System Prompt chuyên biệt khi chạy Cloud-Only (OLLAMA_ENABLED=false) để phân tích lệnh IoT ra JSON chuẩn giống smart-butler
+IOT_CLOUD_SYSTEM_PROMPT = (
+    "Bạn là bộ phân tích lệnh Smart Home IoT cho trợ lý Quản gia AI.\n"
+    "Nhiệm vụ: Phân tích câu nói của người dùng (có thể không dấu, viết tắt, sai chính tả nhẹ hoặc nói tiếp ngữ cảnh lượt trước) "
+    "và trả về DUY NHẤT một đối tượng JSON hợp lệ (KHÔNG kèm markdown ```, KHÔNG giải thích thêm).\n\n"
+    "Danh sách khu vực hợp lệ (location):\n"
+    "- gate (cổng chính)\n"
+    "- yard (sân)\n"
+    "- balcony (ban công)\n"
+    "- living_room (phòng khách)\n"
+    "- bedroom (phòng ngủ)\n"
+    "- kitchen (nhà bếp)\n"
+    "- bathroom (phòng tắm / nhà vệ sinh)\n\n"
+    "Danh sách thiết bị hợp lệ (device): fan (quạt), light (đèn), door (cửa/cổng).\n"
+    "Danh sách cảm biến hợp lệ (sensor): temp (nhiệt độ), gas (khí gas), light (ánh sáng), pir (chuyển động / có người), vibration (rung chấn / động đất).\n\n"
+    "Định dạng JSON BẮT BUỘC:\n"
+    "1) Khi yêu cầu điều khiển thiết bị:\n"
+    "{\"tool\": \"control_device\", \"args\": {\"location\": \"<location>\", \"device\": \"<device>\", \"state\": \"ON|OFF|OPEN|CLOSE\", \"value\": <số 0..100>}}\n"
+    "   - Quy ước value: OFF/CLOSE -> 0; ON/OPEN mặc định -> 100 (hoặc đúng mức % người dùng nêu).\n"
+    "   - Nếu câu nối tiếp ngắn (vd: \"tăng lên 80\", \"tắt nó đi\"), hãy kế thừa location & device từ lệnh ngay trước đó trong lịch sử.\n"
+    "2) Khi yêu cầu kiểm tra cảm biến / tình trạng nhà:\n"
+    "{\"tool\": \"get_sensor\", \"args\": {\"location\": \"<location>\", \"sensor\": \"<sensor>\"}}\n"
+    "3) Nếu KHÔNG phải lệnh điều khiển thiết bị hay kiểm tra cảm biến:\n"
+    "{\"tool\": \"none\", \"reply\": \"<câu trả lời ngắn gọn bằng tiếng Việt tự nhiên, xưng tôi và gọi bạn, không dùng chữ Hán>\"}\n\n"
+    "Ví dụ:\n"
+    "User: Bật đèn phòng khách giúp tôi -> {\"tool\": \"control_device\", \"args\": {\"location\": \"living_room\", \"device\": \"light\", \"state\": \"ON\", \"value\": 100}}\n"
+    "User: Bật quạt bếp mức 60 -> {\"tool\": \"control_device\", \"args\": {\"location\": \"kitchen\", \"device\": \"fan\", \"state\": \"ON\", \"value\": 60}}\n"
+    "User: Bếp có bị rò rỉ khí gas không? -> {\"tool\": \"get_sensor\", \"args\": {\"location\": \"kitchen\", \"sensor\": \"gas\"}}\n"
+    "User: Mở cổng cho khách -> {\"tool\": \"control_device\", \"args\": {\"location\": \"gate\", \"device\": \"door\", \"state\": \"OPEN\", \"value\": 100}}\n"
+    "User: Tắt đèn phòng khách -> {\"tool\": \"control_device\", \"args\": {\"location\": \"living_room\", \"device\": \"light\", \"state\": \"OFF\", \"value\": 0}}"
+)
+
+
+def parse_bool_env(name: str, default: bool = True) -> bool:
+    """Đọc biến môi trường dạng boolean (true/1/yes -> True, false/0/no -> False)."""
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    cleaned = raw.strip().lower()
+    if cleaned in {"true", "1", "yes", "on"}:
+        return True
+    if cleaned in {"false", "0", "no", "off"}:
+        return False
+    return default
+
+
+def is_ollama_enabled() -> bool:
+    """Kiểm tra cờ OLLAMA_ENABLED (mặc định True để tương thích máy có Ollama)."""
+    load_dotenv(dotenv_path=BASE_DIR / ".env", override=False)
+    return parse_bool_env("OLLAMA_ENABLED", True)
+
+
 def _is_valid_key(raw_key: Optional[str]) -> bool:
     cleaned = (raw_key or "").strip()
     return bool(cleaned) and cleaned.lower() not in _PLACEHOLDER_KEYS
@@ -66,6 +118,7 @@ def load_cloud_config() -> Dict[str, Any]:
 
     return {
         "cloud_provider": provider,
+        "ollama_enabled": parse_bool_env("OLLAMA_ENABLED", True),
         "gemini_api_key": gemini_key if _is_valid_key(gemini_key) else "",
         "gemini_model": gemini_model,
         "gemini_configured": _is_valid_key(gemini_key),
@@ -81,6 +134,7 @@ def get_cloud_health_status() -> Dict[str, Any]:
     cfg = load_cloud_config()
     return {
         "cloud_provider": cfg["cloud_provider"],
+        "ollama_enabled": cfg["ollama_enabled"],
         "gemini_configured": cfg["gemini_configured"],
         "gemini_model": cfg["gemini_model"],
         "groq_configured": cfg["groq_configured"],
@@ -203,27 +257,36 @@ def generate_cloud_reply(
     system_prompt: str,
     messages: List[Dict[str, str]],
     temperature: float = 0.7,
+    force_cloud: bool = False,
 ) -> Dict[str, Any]:
     """
     Gọi Cloud LLM với cơ chế tự động chuyển dự phòng (Failover).
 
     Trả về dict:
-    - ok: True nếu gọi thành công Gemini hoặc Groq, False nếu cần chuyển sang local_fallback.
+    - ok: True nếu gọi thành công Gemini hoặc Groq, False nếu không khả dụng.
     - route: 'cloud_gemini' | 'cloud_groq' | None
     - reply: nội dung câu trả lời
     - reason: lý do nếu ok=False
+    - missing_keys: True nếu cả GEMINI_API_KEY và GROQ_API_KEY đều chưa cấu hình
     """
     effective_system_prompt = (system_prompt or "").strip() or DEFAULT_BUTLER_SYSTEM_PROMPT
     cfg = load_cloud_config()
     preferred = cfg["cloud_provider"]
+    missing_keys = not cfg["gemini_configured"] and not cfg["groq_configured"]
 
-    if preferred == "local_only":
+    if preferred == "local_only" and not force_cloud and cfg["ollama_enabled"]:
         return {
             "ok": False,
             "route": None,
             "reply": "",
             "reason": "CLOUD_PROVIDER đang đặt là local_only.",
+            "missing_keys": missing_keys,
         }
+
+    if preferred == "local_only" and (force_cloud or not cfg["ollama_enabled"]):
+        logger.warning(
+            "[CLOUD-ONLY] OLLAMA_ENABLED=false nên tạm bỏ qua CLOUD_PROVIDER=local_only và dùng Cloud LLM."
+        )
 
     order: List[Tuple[str, str]]
     if preferred == "groq":
@@ -246,7 +309,7 @@ def generate_cloud_reply(
                     temperature=temperature,
                 )
                 logger.info("Cloud LLM thành công qua Gemini (%s).", cfg["gemini_model"])
-                return {"ok": True, "route": route_label, "reply": reply, "reason": ""}
+                return {"ok": True, "route": route_label, "reply": reply, "reason": "", "missing_keys": False}
             except Exception as exc:
                 logger.warning("Gọi Gemini thất bại, thử chuyển dự phòng: %s", exc)
                 errors.append(f"Gemini lỗi: {exc}")
@@ -264,16 +327,40 @@ def generate_cloud_reply(
                     temperature=temperature,
                 )
                 logger.info("Cloud LLM thành công qua Groq (%s).", cfg["groq_model"])
-                return {"ok": True, "route": route_label, "reply": reply, "reason": ""}
+                return {"ok": True, "route": route_label, "reply": reply, "reason": "", "missing_keys": False}
             except Exception as exc:
                 logger.warning("Gọi Groq thất bại, thử chuyển dự phòng: %s", exc)
                 errors.append(f"Groq lỗi: {exc}")
 
     reason_summary = "; ".join(errors) if errors else "Không có Cloud LLM khả dụng."
-    logger.info("Chuyển về local_fallback (%s).", reason_summary)
+    if cfg["ollama_enabled"]:
+        logger.info("Chuyển về local_fallback (%s).", reason_summary)
+    else:
+        logger.warning("[CLOUD-ONLY] Cloud LLM không khả dụng (%s).", reason_summary)
     return {
         "ok": False,
         "route": None,
         "reply": "",
         "reason": reason_summary,
+        "missing_keys": missing_keys,
     }
+
+
+def generate_cloud_iot_command(
+    messages: List[Dict[str, str]],
+    time_context_vi: str = "",
+) -> Dict[str, Any]:
+    """
+    Phân tích lệnh điều khiển thiết bị / kiểm tra cảm biến hoàn toàn bằng Cloud LLM (Gemini/Groq)
+    khi máy chạy ở chế độ OLLAMA_ENABLED=false. Trả về JSON tool chuẩn giống smart-butler.
+    """
+    system_prompt = IOT_CLOUD_SYSTEM_PROMPT
+    if time_context_vi:
+        system_prompt = f"{IOT_CLOUD_SYSTEM_PROMPT}\n\n[Thời gian hiện tại] {time_context_vi}"
+
+    return generate_cloud_reply(
+        system_prompt=system_prompt,
+        messages=messages,
+        temperature=0.1,
+        force_cloud=True,
+    )

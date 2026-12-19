@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 import autonomy
 import database as db
 import scheduler_scenes as ss
-from cloud_llm import get_cloud_health_status
+from cloud_llm import get_cloud_health_status, parse_bool_env
 from router import LOCAL_FALLBACK_MODEL, route_chat_request
 from text_normalizer import normalize_user_input
 from time_manager import (
@@ -54,10 +54,12 @@ BASE_DIR = Path(__file__).resolve().parent
 FRONTEND_DIR = BASE_DIR / "frontend-web"
 FRONTEND_DIR.mkdir(parents=True, exist_ok=True)
 
-load_dotenv(dotenv_path=BASE_DIR / ".env")
+load_dotenv(dotenv_path=BASE_DIR / ".env", override=False)
 
+OLLAMA_ENABLED = parse_bool_env("OLLAMA_ENABLED", True)
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434").rstrip("/")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "smart-butler")
+MQTT_ENABLED = parse_bool_env("MQTT_ENABLED", True)
 MQTT_BROKER = os.getenv("MQTT_BROKER", "localhost")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
 MQTT_USERNAME = os.getenv("MQTT_USERNAME", "").strip()
@@ -417,6 +419,7 @@ main_event_loop: Optional[asyncio.AbstractEventLoop] = None
 # ------------------------------------------------------------------------------
 mqtt_client: Optional[mqtt.Client] = None
 mqtt_connected: bool = False
+mqtt_mock_mode: bool = not MQTT_ENABLED
 
 
 def _create_mqtt_client() -> mqtt.Client:
@@ -429,10 +432,11 @@ def _create_mqtt_client() -> mqtt.Client:
 
 
 def _on_mqtt_connect(client: mqtt.Client, userdata: Any, flags: Any, reason_code: Any, properties: Any = None) -> None:
-    global mqtt_connected
+    global mqtt_connected, mqtt_mock_mode
     is_ok = (reason_code == 0) if isinstance(reason_code, int) else (not reason_code.is_failure)
     if is_ok:
         mqtt_connected = True
+        mqtt_mock_mode = False
         logger.info("Đã kết nối MQTT Broker (%s:%s).", MQTT_BROKER, MQTT_PORT)
         client.subscribe("home/+/+/status")
         logger.info("Đã subscribe topic: home/+/+/status")
@@ -517,7 +521,16 @@ def _on_mqtt_message(client: mqtt.Client, userdata: Any, msg: mqtt.MQTTMessage) 
 
 
 def start_mqtt() -> None:
-    global mqtt_client, mqtt_connected
+    global mqtt_client, mqtt_connected, mqtt_mock_mode
+    if not MQTT_ENABLED:
+        mqtt_client = None
+        mqtt_connected = False
+        mqtt_mock_mode = True
+        logger.info(
+            "MQTT_ENABLED=false -> bật chế độ giả lập nhẹ [MQTT-MOCK] (không kết nối tới Broker)."
+        )
+        return
+
     mqtt_client = _create_mqtt_client()
     mqtt_client.on_connect = _on_mqtt_connect
     mqtt_client.on_disconnect = _on_mqtt_disconnect
@@ -529,11 +542,13 @@ def start_mqtt() -> None:
     try:
         mqtt_client.connect(MQTT_BROKER, MQTT_PORT, keepalive=60)
         mqtt_client.loop_start()
+        mqtt_mock_mode = False
     except Exception as exc:
         mqtt_connected = False
+        mqtt_mock_mode = True
         logger.warning(
             "Không thể kết nối MQTT Broker tại %s:%s (%s). "
-            "Server FastAPI vẫn tiếp tục chạy bình thường.",
+            "Chuyển sang chế độ giả lập [MQTT-MOCK]; Server FastAPI vẫn tiếp tục chạy bình thường.",
             MQTT_BROKER,
             MQTT_PORT,
             exc,
@@ -584,6 +599,11 @@ def validate_and_publish_device(
     payload = {"state": st, "value": numeric_value}
 
     update_device_cache(loc, dev, st, numeric_value)
+
+    if (not MQTT_ENABLED) or mqtt_mock_mode:
+        payload_json = json.dumps(payload, ensure_ascii=False)
+        logger.info("[MQTT-MOCK] %s -> %s", topic, payload_json)
+        return topic, payload, True
 
     if mqtt_client is None or not mqtt_connected:
         logger.warning(
@@ -732,6 +752,7 @@ async def execute_tool(
     session_id: str,
     original_message: str,
     normalized_message: str,
+    route: str = "local_iot",
 ) -> Dict[str, Any]:
     """Validate (kèm tự sửa nhẹ bằng difflib) và thực thi tool control_device / get_sensor."""
     tool_name = action.get("tool")
@@ -762,6 +783,7 @@ async def execute_tool(
                 assistant_llm_content=err_reply,
                 action=action,
                 mqtt_published=False,
+                route=route,
             )
             return {
                 "reply": err_reply,
@@ -810,6 +832,7 @@ async def execute_tool(
             assistant_llm_content=json.dumps(normalized_action, ensure_ascii=False),
             action=normalized_action,
             mqtt_published=published,
+            route=route,
         )
         return {
             "reply": reply,
@@ -837,6 +860,7 @@ async def execute_tool(
                 assistant_llm_content=err_reply,
                 action=action,
                 mqtt_published=False,
+                route=route,
             )
             return {
                 "reply": err_reply,
@@ -860,6 +884,7 @@ async def execute_tool(
             assistant_llm_content=json.dumps(normalized_action, ensure_ascii=False),
             action=normalized_action,
             mqtt_published=False,
+            route=route,
         )
         return {
             "reply": reply,
@@ -988,6 +1013,29 @@ async def lifespan(app: FastAPI):
     logger.info("Bộ lập lịch hẹn giờ & kịch bản (Scheduler Loop 5s) đã sẵn sàng.")
 
     start_mqtt()
+
+    cloud_status_boot = get_cloud_health_status()
+    if not OLLAMA_ENABLED:
+        ai_mode_label = "Cloud-Only (Ollama disabled)"
+    elif cloud_status_boot["cloud_provider"] == "local_only":
+        ai_mode_label = "Local-Only (Ollama)"
+    else:
+        ai_mode_label = f"Hybrid (Ollama + {cloud_status_boot['cloud_provider']})"
+
+    if not MQTT_ENABLED:
+        mqtt_mode_label = "Disabled (Mock)"
+    elif mqtt_connected:
+        mqtt_mode_label = f"Connected ({MQTT_BROKER}:{MQTT_PORT})"
+    elif mqtt_mock_mode:
+        mqtt_mode_label = f"Fallback Mock ({MQTT_BROKER}:{MQTT_PORT} unreachable)"
+    else:
+        mqtt_mode_label = f"Connecting ({MQTT_BROKER}:{MQTT_PORT})"
+
+    logger.info("[STARTUP] AI Mode: %s | MQTT: %s", ai_mode_label, mqtt_mode_label)
+    if not OLLAMA_ENABLED and not cloud_status_boot["gemini_configured"] and not cloud_status_boot["groq_configured"]:
+        logger.warning(
+            "[STARTUP] Cảnh báo: OLLAMA_ENABLED=false nhưng chưa cấu hình GEMINI_API_KEY hoặc GROQ_API_KEY trong .env!"
+        )
     try:
         yield
     finally:
@@ -1099,13 +1147,24 @@ async def health_check() -> Dict[str, Any]:
         except Exception:
             return False, None
 
-    ollama_alive, ollama_version = await asyncio.to_thread(_check_ollama)
+    if OLLAMA_ENABLED:
+        ollama_alive, ollama_version = await asyncio.to_thread(_check_ollama)
+    else:
+        ollama_alive, ollama_version = False, None
+
     cloud_status = get_cloud_health_status()
     db_stats = await asyncio.to_thread(db.get_db_stats)
+    ai_mode = (
+        "cloud_only"
+        if not OLLAMA_ENABLED
+        else ("local_only" if cloud_status["cloud_provider"] == "local_only" else "hybrid")
+    )
     return {
         "status": "ok",
         "fastapi": "running",
+        "ai_mode": ai_mode,
         "ollama": {
+            "enabled": OLLAMA_ENABLED,
             "alive": ollama_alive,
             "url": OLLAMA_URL,
             "model": OLLAMA_MODEL,
@@ -1113,6 +1172,8 @@ async def health_check() -> Dict[str, Any]:
             "version": ollama_version,
         },
         "mqtt": {
+            "enabled": MQTT_ENABLED,
+            "mock_mode": (not MQTT_ENABLED) or mqtt_mock_mode,
             "connected": mqtt_connected,
             "broker": MQTT_BROKER,
             "port": MQTT_PORT,
@@ -1214,6 +1275,7 @@ async def chat_with_butler(req: ChatRequest) -> Dict[str, Any]:
             append_chat_turn_fn=append_chat_turn,
             default_fallback_reply=DEFAULT_FALLBACK_REPLY,
             execute_autonomy_device_fn=execute_autonomy_device,
+            ollama_enabled=OLLAMA_ENABLED,
         )
     except Exception as exc:
         logger.warning("Lỗi ngoài dự kiến tại /api/chat [%s]: %s", session_id, exc)

@@ -24,7 +24,13 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 import requests
 
-from cloud_llm import DEFAULT_BUTLER_SYSTEM_PROMPT, generate_cloud_reply, load_cloud_config
+from cloud_llm import (
+    DEFAULT_BUTLER_SYSTEM_PROMPT,
+    generate_cloud_iot_command,
+    generate_cloud_reply,
+    is_ollama_enabled,
+    load_cloud_config,
+)
 import database as db
 import scheduler_scenes as ss
 from text_normalizer import detect_colloquial_intent, normalize_user_input, strip_accents
@@ -33,6 +39,10 @@ from web_search import needs_web_search, search_web
 logger = logging.getLogger("smart-home-backend.router")
 
 LOCAL_FALLBACK_MODEL = os.getenv("OLLAMA_FALLBACK_MODEL", "qwen2.5:3b").strip() or "qwen2.5:3b"
+CLOUD_ONLY_UNAVAILABLE_REPLY = (
+    "Xin lỗi bạn, hiện tại trợ lý AI trực tuyến đang chưa sẵn sàng kết nối nên tôi tạm thời chưa thể xử lý yêu cầu này. "
+    "Bạn vui lòng kiểm tra lại cấu hình kết nối trên máy chủ rồi thử lại giúp tôi nhé!"
+)
 CJK_SAFE_FALLBACK_REPLY = (
     "Xin lỗi, tôi vừa bị lỗi diễn đạt một chút. Bạn có thể nói lại để tôi hỗ trợ tiếp không?"
 )
@@ -318,12 +328,14 @@ async def route_chat_request(
     iot_history_messages: List[Dict[str, str]],
     natural_history_messages: List[Dict[str, str]],
     extract_tool_json_fn: Callable[[str], Optional[Dict[str, Any]]],
-    execute_tool_fn: Callable[[Dict[str, Any], str, str, str], Awaitable[Dict[str, Any]]],
+    execute_tool_fn: Callable[..., Awaitable[Dict[str, Any]]],
     append_chat_turn_fn: Callable[..., None],
     default_fallback_reply: str,
     execute_autonomy_device_fn: Optional[Callable[[str, str, str, Any, str], Awaitable[Dict[str, Any]]]] = None,
+    ollama_enabled: Optional[bool] = None,
 ) -> Dict[str, Any]:
-    """Điều phối toàn bộ luồng Hybrid Router (Lịch hẹn & Kịch bản -> Local IoT -> Cloud/Fallback)."""
+    """Điều phối toàn bộ luồng Hybrid Router (Lịch hẹn & Kịch bản -> IoT (Local/Cloud) -> Cloud/Fallback)."""
+    use_ollama = is_ollama_enabled() if ollama_enabled is None else bool(ollama_enabled)
     # --------------------------------------------------------------------------
     # Bước 0: Xem lịch hẹn, Hủy lịch hẹn, Tạo hẹn giờ mới & Kịch bản gộp (Scenes)
     # --------------------------------------------------------------------------
@@ -537,7 +549,8 @@ async def route_chat_request(
     )
 
     # --------------------------------------------------------------------------
-    # Bước B: Luồng Local IoT (smart-butler) — tốc độ & riêng tư
+    # Bước B: Luồng IoT — ưu tiên Ollama cục bộ (nếu OLLAMA_ENABLED=true),
+    # hoặc gọi trực tiếp Cloud LLM chuyên biệt IoT nếu OLLAMA_ENABLED=false
     # --------------------------------------------------------------------------
     if iot_candidate:
         colloquial_hint = detect_colloquial_intent(original_message) or detect_colloquial_intent(normalized_message)
@@ -546,43 +559,100 @@ async def route_chat_request(
             if colloquial_hint and colloquial_hint != normalized_message
             else normalized_message
         )
-        ollama_iot_messages = iot_history_messages + [
+        iot_payload_messages = iot_history_messages + [
             {"role": "user", "content": f"[{time_context_vi}]\n{iot_user_text}"}
         ]
 
-        def _call_iot_butler() -> str:
-            resp = requests.post(
-                f"{ollama_url}/api/chat",
-                json={
-                    "model": iot_model,
-                    "messages": ollama_iot_messages,
-                    "stream": False,
-                },
-                timeout=90,
-            )
-            resp.raise_for_status()
-            return str(resp.json().get("message", {}).get("content", "")).strip()
-
-        try:
-            iot_output = await asyncio.to_thread(_call_iot_butler)
-            action = extract_tool_json_fn(iot_output)
-            if action is not None:
-                tool_result = await execute_tool_fn(
-                    action,
-                    session_id,
-                    original_message,
-                    normalized_message,
+        if use_ollama:
+            def _call_iot_butler() -> str:
+                resp = requests.post(
+                    f"{ollama_url}/api/chat",
+                    json={
+                        "model": iot_model,
+                        "messages": iot_payload_messages,
+                        "stream": False,
+                    },
+                    timeout=90,
                 )
-                tool_result["route"] = "local_iot"
-                tool_result["web_searched"] = False
-                tool_result["sources"] = []
-                return tool_result
-            logger.info(
-                "smart-butler không xuất tool JSON cho câu %r -> chuyển tiếp sang Bước C.",
-                original_message,
-            )
-        except Exception as exc:
-            logger.warning("Lỗi gọi smart-butler ở Bước B (%s) -> chuyển sang Bước C.", exc)
+                resp.raise_for_status()
+                return str(resp.json().get("message", {}).get("content", "")).strip()
+
+            try:
+                iot_output = await asyncio.to_thread(_call_iot_butler)
+                action = extract_tool_json_fn(iot_output)
+                if action is not None:
+                    tool_result = await execute_tool_fn(
+                        action,
+                        session_id,
+                        original_message,
+                        normalized_message,
+                        route="local_iot",
+                    )
+                    tool_result["route"] = "local_iot"
+                    tool_result["web_searched"] = False
+                    tool_result["sources"] = []
+                    return tool_result
+                logger.info(
+                    "smart-butler không xuất tool JSON cho câu %r -> chuyển tiếp sang Bước C.",
+                    original_message,
+                )
+            except Exception as exc:
+                logger.warning("Lỗi gọi smart-butler ở Bước B (%s) -> chuyển sang Bước C.", exc)
+        else:
+            # Chế độ Cloud-Only (OLLAMA_ENABLED=false): tuyệt đối không gọi Ollama
+            try:
+                cloud_iot_res = await asyncio.to_thread(
+                    generate_cloud_iot_command,
+                    iot_payload_messages,
+                    time_context_vi,
+                )
+                if cloud_iot_res.get("ok") and cloud_iot_res.get("reply"):
+                    cloud_iot_route = f"{cloud_iot_res.get('route') or 'cloud'}_iot"
+                    action = extract_tool_json_fn(str(cloud_iot_res["reply"]))
+                    if action is not None:
+                        tool_result = await execute_tool_fn(
+                            action,
+                            session_id,
+                            original_message,
+                            normalized_message,
+                            route=cloud_iot_route,
+                        )
+                        tool_result["route"] = cloud_iot_route
+                        tool_result["web_searched"] = False
+                        tool_result["sources"] = []
+                        return tool_result
+                    logger.info(
+                        "Cloud IoT (%s) không xuất tool JSON cho câu %r -> chuyển tiếp sang Bước C.",
+                        cloud_iot_route,
+                        original_message,
+                    )
+                elif cloud_iot_res.get("missing_keys"):
+                    logger.warning(
+                        "[CLOUD-ONLY] OLLAMA_ENABLED=false nhưng chưa cấu hình GEMINI_API_KEY lẫn GROQ_API_KEY."
+                    )
+                    append_chat_turn_fn(
+                        session_id=session_id,
+                        user_message=original_message,
+                        assistant_reply=CLOUD_ONLY_UNAVAILABLE_REPLY,
+                        assistant_llm_content=CLOUD_ONLY_UNAVAILABLE_REPLY,
+                        action=None,
+                        mqtt_published=False,
+                        route="cloud_unavailable",
+                        web_searched=False,
+                        sources=[],
+                    )
+                    return {
+                        "reply": CLOUD_ONLY_UNAVAILABLE_REPLY,
+                        "action": None,
+                        "mqtt_published": False,
+                        "session_id": session_id,
+                        "normalized_message": normalized_message,
+                        "route": "cloud_unavailable",
+                        "web_searched": False,
+                        "sources": [],
+                    }
+            except Exception as exc:
+                logger.warning("Lỗi gọi Cloud IoT ở Bước B (%s) -> chuyển sang Bước C.", exc)
 
     # --------------------------------------------------------------------------
     # Bước C: Luồng Trí tuệ mở rộng (Web Search + Cloud LLM + Local Fallback)
@@ -613,6 +683,7 @@ async def route_chat_request(
         system_prompt,
         extended_messages,
         0.7,
+        not use_ollama,
     )
 
     if cloud_res.get("ok") and cloud_res.get("reply"):
@@ -627,7 +698,13 @@ async def route_chat_request(
                     "content": "Chỉ trả lời bằng tiếng Việt, viết lại câu trả lời trên không dùng chữ tiếng Trung, xưng tôi và gọi bạn.",
                 },
             ]
-            res2 = await asyncio.to_thread(generate_cloud_reply, system_prompt, retry_msgs, 0.2)
+            res2 = await asyncio.to_thread(
+                generate_cloud_reply,
+                system_prompt,
+                retry_msgs,
+                0.2,
+                not use_ollama,
+            )
             return str(res2.get("reply") or "")
 
         reply_text = await sanitize_reply(raw_cloud_reply, retry_fn=_retry_cloud_no_cjk)
@@ -649,6 +726,35 @@ async def route_chat_request(
             "session_id": session_id,
             "normalized_message": normalized_message,
             "route": route_label,
+            "web_searched": web_searched,
+            "sources": sources,
+        }
+
+    # Nếu OLLAMA_ENABLED=false -> tuyệt đối KHÔNG gọi Ollama fallback; báo lịch sự & cảnh báo terminal
+    if not use_ollama:
+        logger.warning(
+            "[CLOUD-ONLY] Không thể xử lý câu hỏi vì OLLAMA_ENABLED=false và Cloud LLM không khả dụng (%s). "
+            "Hãy kiểm tra GEMINI_API_KEY hoặc GROQ_API_KEY trong file .env.",
+            cloud_res.get("reason") or "Chưa cấu hình API key",
+        )
+        append_chat_turn_fn(
+            session_id=session_id,
+            user_message=original_message,
+            assistant_reply=CLOUD_ONLY_UNAVAILABLE_REPLY,
+            assistant_llm_content=CLOUD_ONLY_UNAVAILABLE_REPLY,
+            action=None,
+            mqtt_published=False,
+            route="cloud_unavailable",
+            web_searched=web_searched,
+            sources=sources,
+        )
+        return {
+            "reply": CLOUD_ONLY_UNAVAILABLE_REPLY,
+            "action": None,
+            "mqtt_published": False,
+            "session_id": session_id,
+            "normalized_message": normalized_message,
+            "route": "cloud_unavailable",
             "web_searched": web_searched,
             "sources": sources,
         }
