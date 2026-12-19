@@ -13,6 +13,15 @@ import re
 import unicodedata
 from typing import Dict, List, Optional, Tuple
 
+try:
+    from rapidfuzz import fuzz as _rf_fuzz
+    from rapidfuzz import process as _rf_process
+    HAS_RAPIDFUZZ = True
+except ImportError:
+    _rf_fuzz = None
+    _rf_process = None
+    HAS_RAPIDFUZZ = False
+
 
 def strip_accents(text: str) -> str:
     """Bỏ dấu tiếng Việt (kể cả đ -> d) để so khớp câu không dấu / sai dấu."""
@@ -29,6 +38,8 @@ MULTI_WORD_KEYWORDS: Tuple[str, ...] = (
     "phòng ngủ",
     "phòng tắm",
     "ban công",
+    "nhà bếp",
+    "cửa trước",
     "khí gas",
     "nhiệt độ",
     "ánh sáng",
@@ -36,8 +47,19 @@ MULTI_WORD_KEYWORDS: Tuple[str, ...] = (
     "kiểm tra",
     "cảm biến",
     "trời tối",
+    "tối thui",
+    "nóng quá",
     "động đất",
     "rung chấn",
+    "tắt hết",
+    "có trộm",
+    "an ninh",
+    "đi ngủ",
+    "ra ngoài",
+    "về nhà",
+    "thư giãn",
+    "hẹn giờ",
+    "lịch hẹn",
 )
 
 SINGLE_WORD_KEYWORDS: Tuple[str, ...] = (
@@ -57,6 +79,8 @@ SINGLE_WORD_KEYWORDS: Tuple[str, ...] = (
     "sáng",
     "tối",
     "trời",
+    "nóng",
+    "trộm",
     "chuyển",
     "động",
     "rung",
@@ -86,8 +110,13 @@ ABBREVIATIONS: Dict[str, str] = {
     "gas": "khí gas",
     "ko": "không",
     "k": "không",
+    "kh": "không",
     "dc": "được",
     "đc": "được",
+    "gium": "giúp",
+    "giùm": "giúp",
+    "dum": "giúp",
+    "dùm": "giúp",
     "cb": "cảm biến",
     "sw420": "cảm biến rung",
 }
@@ -144,6 +173,51 @@ _FUZZY_MULTI_KEYS: List[str] = [
 FUZZY_CUTOFF = 0.78
 _TOKEN_RE = re.compile(r"[0-9a-zA-ZÀ-ỹ]+|[^\w\s]", re.UNICODE)
 
+# Các mẫu khẩu ngữ tiếng Việt tự nhiên (không thay đổi câu gốc, chỉ chuẩn hóa/mở rộng ý định cho AI)
+_COLLOQUIAL_INTENT_RULES: Tuple[Tuple[re.Pattern, str], ...] = (
+    (re.compile(r"\b(nha co trom|co trom|co ai o nha|co nguoi la|an ninh trong nha)\b", re.IGNORECASE), "kiểm tra chuyển động phòng khách"),
+    (re.compile(r"\b(nha co rung|co rung khong|co dong dat|rung chan)\b", re.IGNORECASE), "kiểm tra rung chấn phòng khách"),
+    (re.compile(r"\b(tat het den|tat toan bo den)\b", re.IGNORECASE), "tắt đèn phòng khách"),
+)
+
+
+def _best_fuzzy_match(query: str, choices: List[str], cutoff: float = FUZZY_CUTOFF) -> Optional[str]:
+    """Đối khớp mờ ưu tiên rapidfuzz (nhanh & chính xác), tự lùi về difflib nếu chưa cài."""
+    if HAS_RAPIDFUZZ and _rf_process is not None and _rf_fuzz is not None:
+        res = _rf_process.extractOne(
+            query,
+            choices,
+            scorer=_rf_fuzz.ratio,
+            score_cutoff=cutoff * 100.0,
+        )
+        return res[0] if res else None
+    matches = difflib.get_close_matches(query, choices, n=1, cutoff=cutoff)
+    return matches[0] if matches else None
+
+
+def detect_colloquial_intent(text: str) -> Optional[str]:
+    """
+    Nhận diện nhanh các câu khẩu ngữ tiếng Việt ngắn phổ biến khi người dùng nói tự nhiên
+    như 'nóng quá', 'tối thui à', 'nhà có trộm không', 'nhà có rung không', 'tắt hết đèn đi'.
+    """
+    plain = re.sub(r"\s+", " ", strip_accents(str(text or "")).lower()).strip()
+    if not plain:
+        return None
+
+    for pattern, canonical in _COLLOQUIAL_INTENT_RULES:
+        if pattern.search(plain):
+            return canonical
+
+    # Nếu chỉ than "nóng quá" mà chưa chỉ rõ thiết bị -> gợi ý bật quạt bếp/nhà
+    if re.search(r"\b(nong qua|oi buc qua|nong buc qua)\b", plain) and not re.search(r"\b(quat|den|cua|cong)\b", plain):
+        return "bật quạt nhà bếp mức 70"
+
+    # Nếu chỉ than "tối thui à" / "tối quá" mà chưa chỉ rõ phòng hay lệnh bật -> bật đèn phòng khách
+    if re.search(r"\b(toi thui|toi om|toi qua)\b", plain) and not re.search(r"\b(den|quat|bat|tat)\b", plain):
+        return "bật đèn phòng khách"
+
+    return None
+
 
 def _match_transposition(token_plain: str, lookup: Dict[str, str]) -> Optional[str]:
     """Khớp từ bị gõ đảo 2 ký tự liền kề (ví dụ: qaut -> quat, cnog -> cong, bpe -> bep)."""
@@ -194,11 +268,11 @@ def _normalize_single_token(token: str, prev_plain: str) -> str:
     if transposed:
         return transposed
 
-    # 5. Dùng difflib.get_close_matches (ngưỡng 0.78) cho từ từ 4 ký tự trở lên
+    # 5. Dùng rapidfuzz (fallback difflib, ngưỡng 0.78) cho từ từ 4 ký tự trở lên
     if len(plain) >= 4:
-        matches = difflib.get_close_matches(plain, _FUZZY_SINGLE_KEYS, n=1, cutoff=FUZZY_CUTOFF)
-        if matches:
-            return UNACCENTED_SINGLE_MAP.get(matches[0], token)
+        matched = _best_fuzzy_match(plain, _FUZZY_SINGLE_KEYS, cutoff=FUZZY_CUTOFF)
+        if matched:
+            return UNACCENTED_SINGLE_MAP.get(matched, token)
 
     return lower
 
@@ -217,11 +291,9 @@ def _fix_multi_word_phrases(tokens: List[str]) -> List[str]:
                 continue
 
             if len(pair_plain) >= 6:
-                matches = difflib.get_close_matches(
-                    pair_plain, _FUZZY_MULTI_KEYS, n=1, cutoff=FUZZY_CUTOFF
-                )
-                if matches:
-                    result.append(UNACCENTED_MULTI_MAP[matches[0]])
+                matched = _best_fuzzy_match(pair_plain, _FUZZY_MULTI_KEYS, cutoff=FUZZY_CUTOFF)
+                if matched:
+                    result.append(UNACCENTED_MULTI_MAP[matched])
                     i += 2
                     continue
 

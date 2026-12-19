@@ -91,6 +91,11 @@ def refresh_hcm_time() -> Dict[str, Any]:
     return dict(snapshot)
 
 
+def get_hcm_datetime() -> datetime:
+    """Trả về đối tượng datetime hiện tại theo múi giờ TP.HCM (UTC+07:00)."""
+    return datetime.now(HCM_TZ).replace(microsecond=0)
+
+
 def get_hcm_time() -> Dict[str, Any]:
     """Trả về bản sao mới nhất của current_hcm_time (tự làm mới nếu tác vụ nền chưa chạy)."""
     if time.monotonic() - _last_refresh_monotonic > _STALE_AFTER_SECONDS:

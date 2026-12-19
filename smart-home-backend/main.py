@@ -3,6 +3,7 @@ import difflib
 import json
 import logging
 import os
+import random
 import re
 import threading
 from contextlib import asynccontextmanager
@@ -21,6 +22,7 @@ from pydantic import BaseModel, Field
 
 import autonomy
 import database as db
+import scheduler_scenes as ss
 from cloud_llm import get_cloud_health_status
 from router import LOCAL_FALLBACK_MODEL, route_chat_request
 from text_normalizer import normalize_user_input
@@ -30,7 +32,14 @@ from time_manager import (
     start_clock_task,
     stop_clock_task,
 )
-from tts_engine import DEFAULT_RATE, DEFAULT_VOICE, stream_speech_mp3, synthesize_speech_mp3
+from tts_engine import (
+    DEFAULT_RATE,
+    DEFAULT_VOICE,
+    is_valid_mp3_bytes,
+    open_speech_stream,
+    synthesize_speech_mp3,
+    synthesize_speech_mp3_with_meta,
+)
 
 # ------------------------------------------------------------------------------
 # Cấu hình logging & đọc biến môi trường từ .env
@@ -74,12 +83,13 @@ VALID_DEVICES: Set[str] = {"fan", "light", "door"}
 VALID_SENSORS: Set[str] = {"temp", "gas", "light", "pir", "vibration"}
 
 LOCATION_LABELS: Dict[str, str] = {
-    "gate": "cổng",
+    "gate": "cổng chính",
+    "front_door": "cửa trước",
     "yard": "sân",
     "balcony": "ban công",
     "living_room": "phòng khách",
     "bedroom": "phòng ngủ",
-    "kitchen": "bếp",
+    "kitchen": "nhà bếp",
     "bathroom": "phòng tắm",
 }
 
@@ -658,9 +668,8 @@ async def execute_autonomy_device(
 # Tiện ích phân tích JSON bằng Regex & thực thi/sửa lỗi nhẹ lệnh tool
 # ------------------------------------------------------------------------------
 DEFAULT_FALLBACK_REPLY = (
-    "Xin lỗi, tôi chưa hiểu rõ yêu cầu của bạn. "
-    "Bạn vui lòng nói rõ khu vực (như phòng khách, bếp, cổng, phòng tắm, ban công, sân) "
-    "và thiết bị hoặc cảm biến cần kiểm tra (quạt, đèn, cửa, nhiệt độ, khí gas) nhé."
+    "Tôi chưa rõ ý bạn lắm. Bạn có thể nói rõ hơn khu vực (như phòng khách, nhà bếp, phòng ngủ, cổng chính) "
+    "và việc bạn muốn tôi hỗ trợ (bật/tắt đèn, quạt, mở cổng hay kiểm tra an toàn trong nhà) nhé!"
 )
 
 
@@ -741,11 +750,11 @@ async def execute_tool(
                 state=state,
                 value=value,
             )
-        except ValueError as exc:
-            err_reply = (
-                f"Tôi chưa thể thực thi lệnh vì tham số chưa hợp lệ ({exc}). "
-                "Bạn hãy nói rõ lại khu vực và thiết bị cần điều khiển nhé."
-            )
+        except ValueError:
+            err_reply = random.choice([
+                "Tôi chưa xác định rõ thiết bị hoặc khu vực bạn muốn điều chỉnh. Bạn nói lại giúp tôi rõ phòng nào và thiết bị nào nhé!",
+                "Hình như yêu cầu vừa rồi hơi thiếu thông tin khu vực hoặc thiết bị. Bạn nhắn lại cụ thể giúp tôi để tôi xử lý ngay nhé.",
+            ])
             append_chat_turn(
                 session_id=session_id,
                 user_message=original_message,
@@ -818,8 +827,8 @@ async def execute_tool(
 
         if loc not in VALID_LOCATIONS or sensor not in VALID_SENSORS:
             err_reply = (
-                f"Tôi chưa xác định được cảm biến '{sensor or '?'}' tại khu vực '{loc or '?'}'. "
-                "Bạn vui lòng nêu rõ khu vực (như bếp, sân, ban công, phòng khách, phòng ngủ) và loại cảm biến (nhiệt độ, khí gas, ánh sáng, chuyển động, rung chấn) nhé."
+                "Tôi chưa rõ bạn muốn kiểm tra khu vực hay tình trạng nào trong nhà. "
+                "Bạn cứ nói cụ thể giúp tôi (ví dụ: nhà bếp có rò gas không, ngoài sân bao nhiêu độ hay nhà có ai không) nhé!"
             )
             append_chat_turn(
                 session_id=session_id,
@@ -882,55 +891,80 @@ def format_control_reply(
 
     if device == "door":
         action_vi = "mở" if st in {"OPEN", "ON"} else "đóng"
-        action_desc = f"{action_vi} {dev_vi}"
+        action_desc = f"{action_vi} {loc_vi}"
     elif st == "OFF" or value == 0:
-        action_desc = f"tắt {dev_vi}"
+        action_desc = f"tắt {dev_vi} {loc_vi}"
     elif device == "fan":
-        action_desc = f"bật {dev_vi} mức {value}%"
+        action_desc = f"bật {dev_vi} {loc_vi} mức {value}%"
     else:
-        action_desc = f"bật {dev_vi}" if value == 100 else f"bật {dev_vi} mức {value}%"
+        action_desc = f"bật {dev_vi} {loc_vi}" if value == 100 else f"bật {dev_vi} {loc_vi} mức {value}%"
 
     if mqtt_published:
-        return f"Đã thực hiện {action_desc} tại {loc_vi} cho bạn rồi nhé."
-    return (
-        f"Đã ghi nhận yêu cầu {action_desc} tại {loc_vi}, "
-        "nhưng hiện chưa kết nối với hệ thống nên thiết bị chưa thể thực thi."
-    )
+        return random.choice([
+            f"Tôi đã {action_desc} cho bạn rồi nhé.",
+            f"Xong rồi, tôi đã {action_desc} giúp bạn.",
+            f"Đã {action_desc} lên rồi đó bạn." if st in {"ON", "OPEN"} else f"Đã {action_desc} rồi đó bạn.",
+        ])
+    return random.choice([
+        f"Tôi đã ghi nhận yêu cầu {action_desc}, nhưng hiện thiết bị chưa kết nối với hệ thống nên chưa thể bật tắt ngay được.",
+        f"Tôi hiểu bạn muốn {action_desc}, tiếc là hệ thống thiết bị hiện chưa kết nối nên chưa thực hiện ngay được nhé.",
+    ])
 
 
 def format_sensor_reply(location: str, sensor: str, value: Any) -> str:
     loc_vi = LOCATION_LABELS.get(location, location)
 
     if sensor == "temp":
-        return f"Nhiệt độ hiện tại tại {loc_vi} là {value}°C."
+        return random.choice([
+            f"Nhiệt độ ở {loc_vi} hiện khoảng {value}°C đó bạn.",
+            f"Ngoài {loc_vi} lúc này khoảng {value}°C nhé bạn.",
+        ])
     if sensor == "gas":
-        if isinstance(value, (int, float)):
-            if value <= 0 or value < 300:
-                return f"Cảm biến khí gas tại {loc_vi} hiện ở mức an toàn ({value}), không phát hiện rò rỉ khí gas."
-            return f"Cảnh báo: Cảm biến khí gas tại {loc_vi} đang ở mức cao ({value}), có nguy cơ rò rỉ khí gas!"
-        return f"Trạng thái cảm biến khí gas tại {loc_vi}: {value}."
+        is_danger, _ = autonomy._is_gas_dangerous(value)
+        if not is_danger:
+            return random.choice([
+                f"Khu vực {loc_vi} hiện hoàn toàn an toàn, không có dấu hiệu rò rỉ khí gas đâu bạn.",
+                f"Tôi vừa kiểm tra {loc_vi} rồi, hiện không phát hiện rò rỉ khí gas nào cả.",
+            ])
+        return (
+            f"Cảnh báo! Khu vực {loc_vi} đang có dấu hiệu rò rỉ khí gas, "
+            "bạn tuyệt đối không bật lửa hay công tắc điện và hãy kiểm tra van gas ngay nhé!"
+        )
     if sensor == "pir":
         has_motion = bool(value) and str(value).lower() not in {"0", "false", "none", "no"}
         if has_motion:
-            return f"Cảm biến chuyển động tại {loc_vi} đang phát hiện có người."
-        return f"Hiện không phát hiện chuyển động nào tại {loc_vi}."
+            return random.choice([
+                f"Tôi vừa phát hiện có người đang di chuyển ở khu vực {loc_vi} đó bạn.",
+                f"Ở khu vực {loc_vi} hiện đang có người chuyển động nhé bạn.",
+            ])
+        return random.choice([
+            f"Khu vực {loc_vi} hiện yên tĩnh, không có ai di chuyển đâu bạn.",
+            f"Tôi kiểm tra rồi, ở {loc_vi} hiện không có chuyển động nào cả.",
+        ])
     if sensor == "light":
         cds_eval = autonomy.evaluate_cds_light_state(value)
-        return (
-            f"Cảm biến ánh sáng (CDS) tại {loc_vi} hiện ghi nhận mức {cds_eval['display_value']} "
-            f"({cds_eval['status_vi']})."
-        )
+        if cds_eval["is_dark"]:
+            return random.choice([
+                f"Khu vực {loc_vi} hiện đang hơi tối rồi, bạn có muốn tôi bật đèn lên không?",
+                f"Ánh sáng ở {loc_vi} lúc này khá yếu, bạn có cần tôi bật đèn giúp không?",
+            ])
+        return random.choice([
+            f"Ánh sáng ở {loc_vi} hiện vẫn đủ sáng, chưa cần bật đèn đâu bạn.",
+            f"Khu vực {loc_vi} đang sáng sủa bình thường nhé bạn.",
+        ])
     if sensor == "vibration":
         vib_eval = autonomy.evaluate_sw420_state(value)
         if vib_eval["is_vibrating"]:
             return (
-                f"Cảnh báo: Cảm biến rung SW-420 tại {loc_vi} đang phát hiện rung chấn mạnh "
-                f"({vib_eval['display_value']})! Bạn hãy kiểm tra an toàn ngay nhé."
+                "Cảnh báo! Ngôi nhà đang ghi nhận rung chấn bất thường, "
+                "bạn hãy chú ý tránh xa cửa kính, vật dễ rơi và đảm bảo an toàn ngay nhé!"
             )
-        return f"Cảm biến rung SW-420 tại {loc_vi} hiện đang ổn định ({vib_eval['display_value']}), không phát hiện rung chấn."
+        return random.choice([
+            "Ngôi nhà hiện hoàn toàn ổn định, không có rung chấn nào đâu bạn.",
+            "Tôi vừa kiểm tra rồi, ngôi nhà đang rất yên ổn, không ghi nhận rung chấn nào cả.",
+        ])
 
-    sensor_vi = SENSOR_LABELS.get(sensor, sensor)
-    return f"Giá trị cảm biến {sensor_vi} tại {loc_vi} hiện là {value}."
+    return f"Mọi thứ ở {loc_vi} hiện vẫn đang hoạt động bình thường nhé bạn."
 
 
 # ------------------------------------------------------------------------------
@@ -950,11 +984,15 @@ async def lifespan(app: FastAPI):
     autonomy_task = autonomy.start_autonomy_task(execute_autonomy_device, ws_manager.broadcast)
     logger.info("Tầng AI Tự trị (Safety Reflex + Routine Loop 60s) đã sẵn sàng.")
 
+    scheduler_task = ss.start_scheduler_task(execute_autonomy_device, ws_manager.broadcast)
+    logger.info("Bộ lập lịch hẹn giờ & kịch bản (Scheduler Loop 5s) đã sẵn sàng.")
+
     start_mqtt()
     try:
         yield
     finally:
         stop_mqtt()
+        await ss.stop_scheduler_task(scheduler_task)
         await autonomy.stop_autonomy_task(autonomy_task)
         await stop_clock_task(clock_task)
 
@@ -977,6 +1015,14 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=[
+        "Content-Type",
+        "Content-Length",
+        "Content-Disposition",
+        "Accept-Ranges",
+        "X-TTS-Engine",
+        "X-TTS-Voice",
+    ],
 )
 
 # Gắn thư mục tĩnh cho giao diện Web HTML thuần tại /app
@@ -1008,8 +1054,8 @@ class ChatResetRequest(BaseModel):
 
 class TTSRequest(BaseModel):
     text: str = Field(..., min_length=1, description="Văn bản tiếng Việt cần đọc thành giọng nói")
-    voice: str = Field(DEFAULT_VOICE, description="Giọng đọc (vi-VN-NamMinhNeural hoặc vi-VN-HoaiMyNeural)")
-    rate: Union[str, int, float] = Field(DEFAULT_RATE, description="Tốc độ đọc (vd: '+5%', '+10%', '-5%')")
+    voice: Optional[str] = Field(DEFAULT_VOICE, description="Giọng đọc (vi-VN-NamMinhNeural hoặc vi-VN-HoaiMyNeural)")
+    rate: Optional[Union[str, int, float]] = Field(DEFAULT_RATE, description="Tốc độ đọc (vd: '+5%', '+10%', '-5%')")
 
 
 class AutonomyToggleRequest(BaseModel):
@@ -1022,6 +1068,21 @@ class SimulateSensorRequest(BaseModel):
     sensor: str = Field(..., description="Loại cảm biến (gas, pir, temp, temperature, light, cds, vibration, sw420)")
     value: Any = Field(..., description="Giá trị mô phỏng (vd: '520 ppm', 48, '10', '1', 'HIGH', 750)")
     force: bool = Field(True, description="Bỏ qua cooldown khi test mô phỏng cảm biến")
+
+
+class SceneActionItem(BaseModel):
+    device: str = Field(..., description="Thiết bị (fan, light, door)")
+    location: str = Field(..., description="Khu vực hợp lệ")
+    action: str = Field(..., description="Trạng thái (ON, OFF, CLOSE — không cho phép tự mở khóa cửa)")
+    value: Union[int, float] = Field(0, description="Giá trị 0–100")
+
+
+class SceneUpsertRequest(BaseModel):
+    id: str = Field(..., min_length=1, description="Mã kịch bản (vd: sleep_mode, movie_night)")
+    name: str = Field(..., min_length=1, description="Tên hiển thị tiếng Việt")
+    triggers: List[str] = Field(default_factory=list, description="Danh sách cụm từ kích hoạt tiếng Việt")
+    actions: List[SceneActionItem] = Field(default_factory=list, description="Danh sách lệnh thiết bị")
+    reply_template: str = Field(..., min_length=1, description="Câu phản hồi tự nhiên khi chạy kịch bản")
 
 
 # ------------------------------------------------------------------------------
@@ -1152,6 +1213,7 @@ async def chat_with_butler(req: ChatRequest) -> Dict[str, Any]:
             execute_tool_fn=execute_tool,
             append_chat_turn_fn=append_chat_turn,
             default_fallback_reply=DEFAULT_FALLBACK_REPLY,
+            execute_autonomy_device_fn=execute_autonomy_device,
         )
     except Exception as exc:
         logger.warning("Lỗi ngoài dự kiến tại /api/chat [%s]: %s", session_id, exc)
@@ -1280,48 +1342,65 @@ async def get_sensor_logs(
     return {"status": "ok", "count": len(rows), "limit": limit, "location": loc, "sensors": rows}
 
 
-@app.post("/api/tts")
-async def text_to_speech(req: TTSRequest) -> Response:
+async def _build_tts_audio_response(req: TTSRequest, route_label: str) -> Response:
+    """Tổng hợp và xác thực đầy đủ MP3 bytes trước khi trả HTTP 200 (không bao giờ trả 0 byte hoặc chunk lỗi)."""
     try:
-        mp3_bytes = await synthesize_speech_mp3(
+        mp3_bytes, engine_used, voice_used = await synthesize_speech_mp3_with_meta(
             text=req.text,
             voice=req.voice,
             rate=req.rate,
         )
+        if not mp3_bytes or not is_valid_mp3_bytes(mp3_bytes):
+            logger.error(
+                "%s tạo dữ liệu MP3 không hợp lệ (%d bytes) cho văn bản: %r",
+                route_label,
+                len(mp3_bytes or b""),
+                req.text[:80],
+            )
+            raise HTTPException(
+                status_code=502,
+                detail="Dịch vụ giọng nói trả về dữ liệu âm thanh rỗng hoặc không hợp lệ.",
+            )
         return Response(
             content=mp3_bytes,
             media_type="audio/mpeg",
-            headers={"Cache-Control": "no-store"},
+            headers={
+                "Content-Length": str(len(mp3_bytes)),
+                "Cache-Control": "no-store",
+                "Content-Disposition": 'inline; filename="speech.mp3"',
+                "Accept-Ranges": "none",
+                "X-Content-Type-Options": "nosniff",
+                "X-TTS-Engine": engine_used,
+                "X-TTS-Voice": voice_used,
+            },
         )
+    except HTTPException:
+        raise
     except asyncio.TimeoutError as exc:
-        logger.warning("Neural TTS timeout (12s) cho văn bản: %r", req.text[:80])
-        raise HTTPException(status_code=504, detail="Dịch vụ giọng nói phản hồi chậm, chuyển sang giọng dự phòng.") from exc
+        logger.warning("%s timeout cho văn bản: %r", route_label, req.text[:80])
+        raise HTTPException(
+            status_code=504,
+            detail="Dịch vụ giọng nói phản hồi chậm, chuyển sang giọng dự phòng.",
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
-        logger.warning("Neural TTS lỗi: %s", exc)
-        raise HTTPException(status_code=502, detail=f"Không thể tổng hợp giọng nói Neural TTS: {exc}") from exc
+        logger.warning("%s lỗi: %s: %s", route_label, type(exc).__name__, exc)
+        raise HTTPException(
+            status_code=502,
+            detail=f"Không thể tổng hợp giọng nói Neural TTS: {exc}",
+        ) from exc
+
+
+@app.post("/api/tts")
+async def text_to_speech(req: TTSRequest) -> Response:
+    return await _build_tts_audio_response(req, "Neural TTS (/api/tts)")
 
 
 @app.post("/api/tts/stream")
-async def text_to_speech_stream(req: TTSRequest) -> StreamingResponse:
-    """Streaming audio/mpeg trực tiếp từ Neural TTS để giảm độ trễ phát câu đầu."""
-    try:
-        # Kiểm tra trước đầu vào rỗng trước khi trả StreamingResponse
-        from tts_engine import clean_text_for_tts
-
-        if not clean_text_for_tts(req.text):
-            raise ValueError("Nội dung văn bản đọc sau khi làm sạch đang rỗng.")
-        return StreamingResponse(
-            stream_speech_mp3(text=req.text, voice=req.voice, rate=req.rate),
-            media_type="audio/mpeg",
-            headers={"Cache-Control": "no-store"},
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
-        logger.warning("Neural TTS Stream lỗi: %s", exc)
-        raise HTTPException(status_code=502, detail=f"Không thể stream giọng nói Neural TTS: {exc}") from exc
+async def text_to_speech_stream(req: TTSRequest) -> Response:
+    """Trả về toàn bộ audio/mpeg đã xác thực kèm Content-Length rõ ràng (không bao giờ trả HTTP 200 với 0 byte)."""
+    return await _build_tts_audio_response(req, "Neural TTS Stream (/api/tts/stream)")
 
 
 @app.get("/api/autonomy/status")
@@ -1415,6 +1494,76 @@ async def simulate_sensor_event(req: SimulateSensorRequest) -> Dict[str, Any]:
         "sensor_meta": get_sensor_meta_snapshot(),
         "safety_triggered": alert is not None,
         "alert": alert,
+    }
+
+
+@app.get("/api/scenes")
+async def get_scenes_api() -> Dict[str, Any]:
+    scenes = await asyncio.to_thread(db.list_scenes)
+    return {"status": "ok", "count": len(scenes), "scenes": scenes}
+
+
+@app.post("/api/scenes")
+async def upsert_scene_api(req: SceneUpsertRequest) -> Dict[str, Any]:
+    normalized_actions: List[Dict[str, Any]] = []
+    for item in req.actions:
+        loc = item.location.strip().lower()
+        dev = item.device.strip().lower()
+        act = item.action.strip().upper()
+        if loc not in VALID_LOCATIONS:
+            raise HTTPException(status_code=400, detail=f"Khu vực '{item.location}' không hợp lệ.")
+        if dev not in VALID_DEVICES:
+            raise HTTPException(status_code=400, detail=f"Thiết bị '{item.device}' không hợp lệ.")
+        if dev == "door" and act in {"OPEN", "ON"}:
+            raise HTTPException(
+                status_code=400,
+                detail="Vì lý do an toàn, kịch bản tự động không được phép chứa lệnh mở khóa cửa/cổng.",
+            )
+        if item.value < 0 or item.value > 100:
+            raise HTTPException(status_code=400, detail="Giá trị điều khiển phải nằm trong khoảng 0–100.")
+        normalized_actions.append({"device": dev, "location": loc, "action": act, "value": item.value})
+
+    try:
+        scene = await asyncio.to_thread(
+            db.upsert_scene,
+            req.id,
+            req.name,
+            req.triggers,
+            normalized_actions,
+            req.reply_template,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"status": "ok", "scene": scene}
+
+
+@app.delete("/api/scenes/{scene_id}")
+async def delete_scene_api(scene_id: str) -> Dict[str, Any]:
+    deleted = await asyncio.to_thread(db.delete_scene, scene_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy kịch bản '{scene_id}'.")
+    return {"status": "ok", "scene_id": scene_id, "deleted": True}
+
+
+@app.get("/api/schedules")
+async def get_schedules_api(
+    session_id: Optional[str] = Query(None, description="Lọc theo phiên trò chuyện (tùy chọn)"),
+) -> Dict[str, Any]:
+    tasks = await asyncio.to_thread(db.list_pending_tasks, session_id)
+    return {"status": "ok", "count": len(tasks), "schedules": tasks}
+
+
+@app.delete("/api/schedules/{task_id}")
+async def delete_schedule_api(task_id: str) -> Dict[str, Any]:
+    cancelled = await asyncio.to_thread(db.cancel_task_by_id_or_keyword, task_id, False)
+    if not cancelled:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy lịch hẹn đang chờ '{task_id}'.")
+    remaining = await asyncio.to_thread(db.list_pending_tasks)
+    return {
+        "status": "ok",
+        "task_id": task_id,
+        "cancelled": cancelled[0],
+        "pending_count": len(remaining),
     }
 
 

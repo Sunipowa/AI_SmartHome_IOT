@@ -581,7 +581,7 @@ Sinh âm thanh tiếng Việt mượt mà (không dùng GPU cục bộ) với 2 
   "rate": "+5%"
 }
 ```
-- **Response (`200 OK`):** Dữ liệu nhị phân `audio/mpeg` (MP3). Nếu lỗi mạng/timeout (12 giây) trả `HTTP 502/504` để Frontend tự chuyển sang `window.speechSynthesis`.
+- **Response (`200 OK`):** Dữ liệu nhị phân `audio/mpeg` (MP3) đã kiểm chứng hợp lệ kèm header `Content-Length`, `X-TTS-Engine` (`edge-tts` hoặc `gtts`) và `X-TTS-Voice` (được mở qua CORS `expose_headers`). Backend ưu tiên **Edge Neural TTS** và tự động chuyển dự phòng sang **`gTTS`** khi Edge gặp lỗi kết nối/timeout; nếu cả hai tầng đều lỗi sẽ trả `HTTP 502/504` để Frontend tự chuyển sang `window.speechSynthesis`. *(Endpoint `POST /api/tts/stream` dùng chung schema và cơ chế này.)*
 
 ---
 
@@ -640,7 +640,72 @@ Hỗ trợ mô phỏng đầy đủ các cảm biến: `gas`, `temp`/`temperatur
 - `vibration` = `1`/`HIGH`/`VIBRATION` hoặc analog `>= 700`: lập tức lập báo cáo động đất / rung chấn (`message_type="emergency_report"`, `route="emergency_auto"`, tổng hợp nhanh gas/nhiệt độ/ánh sáng & lời khuyên an toàn), lưu vào `chat_messages` (không ghi đè tiêu đề phiên) và phát `emergency_report` qua WebSocket (Cooldown `45s`).
 - `light` <= `CDS_DARK_THRESHOLD` (hoặc `DO == CDS_DIGITAL_DARK_VALUE`): nếu `auto_mode=true` sẽ tự bật đèn và lưu `autonomy_action`; nếu `auto_mode=false` sẽ gửi thông báo nhẹ `sensor_alert` vào khung chat (Cooldown `300s`).
 
-*(Ngoài `POST /api/tts`, backend cũng cung cấp `POST /api/tts/stream` cùng schema JSON để stream trực tiếp `audio/mpeg` giúp giảm độ trễ phát giọng nói.)*
+*(Ngoài `POST /api/tts`, backend cũng cung cấp `POST /api/tts/stream` dùng chung schema JSON và cơ chế dự phòng `edge-tts` -> `gTTS`.)*
+
+---
+
+### 3.12. Nhóm API Kịch bản gộp (`/api/scenes`) & Hẹn giờ tự nhiên (`/api/schedules`)
+
+#### (a) `GET /api/scenes` — Danh sách kịch bản gộp (Scenes)
+Trả về các kịch bản đã lưu trong SQLite (mặc định có sẵn 4 kịch bản: `sleep_mode`, `away_mode`, `home_mode`, `relax_mode`).
+```json
+{
+  "status": "ok",
+  "count": 4,
+  "scenes": [
+    {
+      "id": "sleep_mode",
+      "name": "Đi ngủ",
+      "triggers": ["đi ngủ", "tôi đi ngủ", "chúc ngủ ngon"],
+      "actions": [
+        { "device": "light", "location": "living_room", "action": "OFF", "value": 0 },
+        { "device": "light", "location": "kitchen", "action": "OFF", "value": 0 }
+      ],
+      "reply_template": "Chúc bạn ngủ ngon nhé! Tôi đã tắt đèn và chuẩn bị chế độ nghỉ ngơi cho bạn rồi."
+    }
+  ]
+}
+```
+
+#### (b) `POST /api/scenes` — Tạo mới hoặc cập nhật kịch bản
+- Tự động chặn lệnh mở khóa cửa/cổng (`device == "door"` và `action` là `OPEN`/`ON`) với lỗi `HTTP 400` vì lý do an toàn.
+```json
+{
+  "id": "movie_night",
+  "name": "Xem phim",
+  "triggers": ["xem phim", "chế độ xem phim"],
+  "actions": [
+    { "device": "light", "location": "living_room", "action": "OFF", "value": 0 },
+    { "device": "fan", "location": "living_room", "action": "ON", "value": 40 }
+  ],
+  "reply_template": "Tôi đã bật chế độ xem phim cho bạn rồi nhé."
+}
+```
+
+#### (c) `DELETE /api/scenes/{scene_id}` — Xóa một kịch bản
+
+#### (d) `GET /api/schedules?session_id=...` — Danh sách lịch hẹn đang chờ (`pending`)
+```json
+{
+  "status": "ok",
+  "count": 1,
+  "schedules": [
+    {
+      "id": "task_1797619000_abcd",
+      "description": "Tắt đèn phòng khách",
+      "actions": [
+        { "device": "light", "location": "living_room", "action": "OFF", "value": 0 }
+      ],
+      "execute_at": "2026-12-19T22:30:00+07:00",
+      "status": "pending",
+      "session_id": "default"
+    }
+  ]
+}
+```
+
+#### (e) `DELETE /api/schedules/{task_id}` — Hủy lịch hẹn đang chờ
+Trả về `status: "ok"`, thông tin lịch vừa hủy (`cancelled`) và số lịch còn lại (`pending_count`).
 
 ---
 
@@ -738,6 +803,23 @@ Khi phát hiện sự cố, Backend tự lưu báo cáo vào bảng `chat_messag
 - `autonomy_action`: phát khi AI tự bật/tắt `light` hoặc `fan` theo thói quen hoặc khi cảm biến ánh sáng CDS báo trời tối (`auto_mode=true`).
 - `sensor_alert`: phát khi cảm biến ánh sáng CDS ghi nhận trời tối/thiếu sáng trong khi `auto_mode=false` (kèm `metrics` và `suggested_action` để người dùng bấm bật đèn ngay).
 - `autonomy_suggestion`: phát khi đến giờ thói quen mở/đóng `gate`/`door` (không tự mở, kèm `suggested_action` để chủ nhà bấm xác nhận).
+
+#### (6) `schedule_executed` — Thông báo khi lịch hẹn tự nhiên đến giờ thực thi
+Vòng lặp nền `scheduler_scenes.py` quét mỗi `5s` theo giờ TP.HCM (`UTC+07:00`). Khi lịch hẹn đến hạn, backend thực thi lần lượt từng thiết bị (cách nhau `0.25s`), lưu thông báo tự nhiên vào `chat_messages` và phát gói tin này để Frontend hiển thị vào khung chat, cập nhật danh sách **Lịch hẹn** và đọc giọng nói TTS:
+```json
+{
+  "type": "schedule_executed",
+  "task_id": "task_1797619000_abcd",
+  "session_id": "default",
+  "message_id": 42,
+  "description": "Tắt đèn phòng khách",
+  "content": "Đến giờ rồi, tôi vừa tắt đèn phòng khách cho bạn xong nhé.",
+  "actions": [
+    { "device": "light", "location": "living_room", "action": "OFF", "value": 0 }
+  ],
+  "timestamp_hcm": "2026-12-19T22:30:02+07:00"
+}
+```
 
 ### Ví dụ kết nối WebSocket trong HTML/JS
 ```js

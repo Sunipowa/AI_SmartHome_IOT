@@ -24,8 +24,10 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 import requests
 
-from cloud_llm import generate_cloud_reply, load_cloud_config
-from text_normalizer import normalize_user_input, strip_accents
+from cloud_llm import DEFAULT_BUTLER_SYSTEM_PROMPT, generate_cloud_reply, load_cloud_config
+import database as db
+import scheduler_scenes as ss
+from text_normalizer import detect_colloquial_intent, normalize_user_input, strip_accents
 from web_search import needs_web_search, search_web
 
 logger = logging.getLogger("smart-home-backend.router")
@@ -181,6 +183,10 @@ def is_smart_home_intent(
     if is_external_topic and not (has_action and has_device and has_location):
         return False
 
+    # Nhận diện nhanh các câu khẩu ngữ đời thường trong nhà ("nóng quá", "tối thui à", "nhà có trộm k", "nhà có rung không", "tắt hết đèn đi")
+    if detect_colloquial_intent(original_text) or detect_colloquial_intent(normalized_text):
+        return True
+
     # Lệnh điều khiển thiết bị trực tiếp (vd: "bật quạt...", "mở cổng...", "tắt đèn...")
     if has_device and (has_action or has_location):
         return True
@@ -212,15 +218,13 @@ def is_smart_home_intent(
 
 
 def summarize_sensors_vi(sensor_snapshot: Dict[str, Dict[str, Any]]) -> str:
-    """Tóm tắt ngắn gọn 1 dòng trạng thái cảm biến hiện tại trong nhà cho System Prompt."""
+    """Tóm tắt ngắn gọn tình trạng hiện tại của ngôi nhà bằng ngôn ngữ tự nhiên (không nhồi mã cảm biến)."""
     if not sensor_snapshot:
-        return "Chưa có dữ liệu cảm biến."
+        return "Hiện chưa có cập nhật tình trạng trong nhà."
 
     yard_temp = sensor_snapshot.get("yard", {}).get("temp", "--")
     kitchen_gas = sensor_snapshot.get("kitchen", {}).get("gas", 0)
-    gas_note = "an toàn" if isinstance(kitchen_gas, (int, float)) and kitchen_gas < 300 else "cảnh báo"
-    balcony_light = sensor_snapshot.get("balcony", {}).get("light", 0)
-    living_light = sensor_snapshot.get("living_room", {}).get("light", 0)
+    gas_note = "bình thường, an toàn" if isinstance(kitchen_gas, (int, float)) and kitchen_gas < 400 else "có dấu hiệu bất thường khí gas"
     balcony_pir = "có người" if sensor_snapshot.get("balcony", {}).get("pir") else "yên tĩnh"
     living_pir = "có người" if sensor_snapshot.get("living_room", {}).get("pir") else "yên tĩnh"
     any_vibration = any(
@@ -228,13 +232,11 @@ def summarize_sensors_vi(sensor_snapshot: Dict[str, Dict[str, Any]]) -> str:
         for vals in sensor_snapshot.values()
         if isinstance(vals, dict)
     )
-    vib_note = "CẢNH BÁO RUNG CHẤN" if any_vibration else "ổn định"
+    vib_note = "đang ghi nhận rung chấn" if any_vibration else "ổn định"
 
     return (
-        f"Sân: {yard_temp}°C | Bếp: khí gas={kitchen_gas} ({gas_note}) | "
-        f"Ánh sáng (CDS): phòng khách={living_light}, ban công={balcony_light} | "
-        f"Rung chấn (SW-420): {vib_note} | "
-        f"Chuyển động: phòng khách={living_pir}, ban công={balcony_pir}"
+        f"Ngoài sân khoảng {yard_temp}°C; nhà bếp {gas_note}; "
+        f"phòng khách {living_pir}, ban công {balcony_pir}; kết cấu nhà {vib_note}"
     )
 
 
@@ -243,17 +245,11 @@ def build_extended_system_prompt(
     sensor_snapshot: Dict[str, Dict[str, Any]],
     search_results: List[Dict[str, str]],
 ) -> str:
-    """Xây dựng System Prompt cho Quản gia AI mở rộng (Cloud LLM & Local Fallback)."""
+    """Xây dựng System Prompt thống nhất cho Quản gia AI (Cloud Gemini/Groq & Local Fallback)."""
     sensor_summary = summarize_sensors_vi(sensor_snapshot)
     lines = [
-        "Bạn là Trợ lý Quản gia AI thông minh, lịch thiệp, thân thiện và hiểu biết rộng của ngôi nhà Smart Home.",
-        "Nhiệm vụ: Trò chuyện tự nhiên bằng tiếng Việt, giải đáp rõ ràng, chính xác và ngắn gọn mọi câu hỏi của người dùng (từ kiến thức điện tử, IoT, khoa học, đời sống, gợi ý phim/giải trí cho tới tin tức, thời tiết).",
-        "QUY TẮC XƯNG HÔ & NGÔN NGỮ BẮT BUỘC:",
-        "- Luôn tự xưng là \"tôi\" và gọi người dùng là \"bạn\" (phong thái thân thiện, lịch sự, ngang hàng như người bạn đồng hành công nghệ).",
-        "- CẤM TUYỆT ĐỐI các từ xưng hô: \"con\", \"cha\", \"mẹ\", \"bố\", \"ngài\", \"chủ nhân\", \"thưa ông\", \"thưa bà\".",
-        "- CHỈ dùng 100% tiếng Việt tự nhiên, tuyệt đối KHÔNG chèn bất kỳ ký tự tiếng Trung (chữ Hán) nào.",
-        "- Trong chế độ trò chuyện mở rộng này, hãy trả lời bằng văn bản tiếng Việt tự nhiên (không dùng thuật ngữ nội bộ hệ thống như MQTT Broker hay sensor_cache) và TUYỆT ĐỐI KHÔNG xuất chuỗi JSON gọi tool.",
-        f"[Ngữ cảnh thực tế] {time_context_vi}. Cảm biến tại nhà: {sensor_summary}.",
+        DEFAULT_BUTLER_SYSTEM_PROMPT,
+        f"[Ngữ cảnh hiện tại] {time_context_vi}. Tình trạng ngôi nhà: {sensor_summary}.",
     ]
 
     if search_results:
@@ -325,14 +321,207 @@ async def route_chat_request(
     execute_tool_fn: Callable[[Dict[str, Any], str, str, str], Awaitable[Dict[str, Any]]],
     append_chat_turn_fn: Callable[..., None],
     default_fallback_reply: str,
+    execute_autonomy_device_fn: Optional[Callable[[str, str, str, Any, str], Awaitable[Dict[str, Any]]]] = None,
 ) -> Dict[str, Any]:
-    """Điều phối toàn bộ luồng Hybrid Router 3 bước cho POST /api/chat."""
+    """Điều phối toàn bộ luồng Hybrid Router (Lịch hẹn & Kịch bản -> Local IoT -> Cloud/Fallback)."""
     # --------------------------------------------------------------------------
-    # Bước A: Chuẩn hóa câu đầu vào & phân loại nhanh ý định
+    # Bước 0: Xem lịch hẹn, Hủy lịch hẹn, Tạo hẹn giờ mới & Kịch bản gộp (Scenes)
     # --------------------------------------------------------------------------
     norm = normalize_user_input(raw_message)
     original_message = norm["original"] or raw_message.strip()
     normalized_message = norm["normalized"] or original_message
+
+    # 0.1. Xem danh sách lịch hẹn đang chờ
+    if ss.is_list_schedules_intent(original_message) or ss.is_list_schedules_intent(normalized_message):
+        pending_tasks = await asyncio.to_thread(db.list_pending_tasks)
+        reply_text = ss.format_pending_schedules_reply(pending_tasks)
+        append_chat_turn_fn(
+            session_id=session_id,
+            user_message=original_message,
+            assistant_reply=reply_text,
+            assistant_llm_content=reply_text,
+            action=None,
+            mqtt_published=False,
+            route="schedule",
+            web_searched=False,
+            sources=[],
+        )
+        return {
+            "reply": reply_text,
+            "action": None,
+            "mqtt_published": False,
+            "session_id": session_id,
+            "normalized_message": normalized_message,
+            "route": "schedule",
+            "web_searched": False,
+            "sources": [],
+            "schedules": pending_tasks,
+        }
+
+    # 0.2. Hủy lịch hẹn
+    cancel_req = ss.parse_cancel_schedule_intent(original_message) or ss.parse_cancel_schedule_intent(normalized_message)
+    if cancel_req is not None:
+        cancelled = await asyncio.to_thread(
+            db.cancel_task_by_id_or_keyword,
+            cancel_req["keyword"],
+            cancel_req["cancel_all"],
+        )
+        if not cancelled:
+            reply_text = "Hiện không tìm thấy lịch hẹn nào phù hợp đang chờ để hủy cả."
+        elif len(cancelled) == 1:
+            desc = cancelled[0]["description"]
+            desc_lower = desc[0].lower() + desc[1:] if desc else desc
+            reply_text = f"Đã hủy lịch hẹn {desc_lower} giúp bạn rồi nhé."
+        else:
+            reply_text = f"Tôi đã hủy xong {len(cancelled)} lịch hẹn đang chờ cho bạn rồi nhé."
+
+        append_chat_turn_fn(
+            session_id=session_id,
+            user_message=original_message,
+            assistant_reply=reply_text,
+            assistant_llm_content=reply_text,
+            action=None,
+            mqtt_published=False,
+            route="schedule",
+            web_searched=False,
+            sources=[],
+        )
+        return {
+            "reply": reply_text,
+            "action": None,
+            "mqtt_published": False,
+            "session_id": session_id,
+            "normalized_message": normalized_message,
+            "route": "schedule",
+            "web_searched": False,
+            "sources": [],
+            "cancelled_tasks": cancelled,
+        }
+
+    # 0.3. Tạo lịch hẹn tự nhiên (Regex GMT+7, không gọi LLM tính giờ)
+    sched_info = ss.parse_vietnamese_schedule(original_message)
+    if sched_info is not None:
+        rem_cmd = sched_info["remaining_command"]
+        parsed = ss.parse_command_to_actions_fast(rem_cmd)
+
+        if parsed is not None:
+            if parsed.get("blocked_security"):
+                reply_text = (
+                    "Vì lý do an toàn, tôi không hẹn giờ tự mở khóa cửa hay mở cổng được. "
+                    "Bạn hãy mở thủ công khi cần nhé!"
+                )
+                append_chat_turn_fn(
+                    session_id=session_id,
+                    user_message=original_message,
+                    assistant_reply=reply_text,
+                    assistant_llm_content=reply_text,
+                    action=None,
+                    mqtt_published=False,
+                    route="schedule",
+                    web_searched=False,
+                    sources=[],
+                )
+                return {
+                    "reply": reply_text,
+                    "action": None,
+                    "mqtt_published": False,
+                    "session_id": session_id,
+                    "normalized_message": normalized_message,
+                    "route": "schedule",
+                    "web_searched": False,
+                    "sources": [],
+                }
+
+            actions = parsed["actions"]
+            desc = parsed["description"]
+            created_task = await asyncio.to_thread(
+                db.create_scheduled_task,
+                desc,
+                actions,
+                sched_info["execute_at_iso"],
+                session_id,
+            )
+            desc_lower = desc[0].lower() + desc[1:] if desc else desc
+            reply_text = f"Được rồi, tôi đã hẹn {sched_info['human_time']} sẽ {desc_lower} cho bạn nhé."
+            sched_action = {
+                "tool": "schedule_task",
+                "args": {
+                    "task_id": created_task["id"],
+                    "description": desc,
+                    "execute_at": created_task["execute_at"],
+                },
+            }
+            append_chat_turn_fn(
+                session_id=session_id,
+                user_message=original_message,
+                assistant_reply=reply_text,
+                assistant_llm_content=reply_text,
+                action=sched_action,
+                mqtt_published=False,
+                route="schedule",
+                web_searched=False,
+                sources=[],
+            )
+            return {
+                "reply": reply_text,
+                "action": sched_action,
+                "schedule": created_task,
+                "mqtt_published": False,
+                "session_id": session_id,
+                "normalized_message": normalized_message,
+                "route": "schedule",
+                "web_searched": False,
+                "sources": [],
+            }
+
+    # 0.4. Kịch bản gộp (Scenes) — chạy ngay lô lệnh cách nhau 0.25s chống sụt áp
+    matched_scene = ss.match_scene(original_message) or ss.match_scene(normalized_message)
+    if matched_scene is not None and execute_autonomy_device_fn is not None:
+        batch_res = await ss.execute_actions_batch(
+            actions=matched_scene.get("actions") or [],
+            execute_device_fn=execute_autonomy_device_fn,
+            source="scene",
+            scene_id=matched_scene["id"],
+        )
+        reply_text = matched_scene["reply_template"]
+        scene_action = {
+            "tool": "run_scene",
+            "args": {
+                "scene_id": matched_scene["id"],
+                "name": matched_scene["name"],
+                "executed_count": batch_res["executed_count"],
+            },
+        }
+        append_chat_turn_fn(
+            session_id=session_id,
+            user_message=original_message,
+            assistant_reply=reply_text,
+            assistant_llm_content=reply_text,
+            action=scene_action,
+            mqtt_published=bool(batch_res["any_mqtt_published"]),
+            route="scene",
+            web_searched=False,
+            sources=[],
+        )
+        return {
+            "reply": reply_text,
+            "action": scene_action,
+            "scene": {
+                "id": matched_scene["id"],
+                "name": matched_scene["name"],
+                "executed_count": batch_res["executed_count"],
+            },
+            "mqtt_published": bool(batch_res["any_mqtt_published"]),
+            "session_id": session_id,
+            "normalized_message": normalized_message,
+            "route": "scene",
+            "web_searched": False,
+            "sources": [],
+        }
+
+    # --------------------------------------------------------------------------
+    # Bước A: Phân loại nhanh ý định Smart Home IoT
+    # --------------------------------------------------------------------------
 
     iot_candidate = is_smart_home_intent(
         original_text=original_message,
@@ -351,8 +540,14 @@ async def route_chat_request(
     # Bước B: Luồng Local IoT (smart-butler) — tốc độ & riêng tư
     # --------------------------------------------------------------------------
     if iot_candidate:
+        colloquial_hint = detect_colloquial_intent(original_message) or detect_colloquial_intent(normalized_message)
+        iot_user_text = (
+            f"{normalized_message} (ý định gợi ý: {colloquial_hint})"
+            if colloquial_hint and colloquial_hint != normalized_message
+            else normalized_message
+        )
         ollama_iot_messages = iot_history_messages + [
-            {"role": "user", "content": f"[{time_context_vi}]\n{normalized_message}"}
+            {"role": "user", "content": f"[{time_context_vi}]\n{iot_user_text}"}
         ]
 
         def _call_iot_butler() -> str:

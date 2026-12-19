@@ -26,6 +26,18 @@ CLOUD_TIMEOUT_SECONDS = 25
 VALID_CLOUD_PROVIDERS = {"gemini", "groq", "local_only"}
 _PLACEHOLDER_KEYS = {"", "your_api_key", "your_key_here", "paste_your_key_here", "none", "null"}
 
+# System Prompt thống nhất giọng điệu "Quản gia thông minh (tôi - bạn)" cho cả Gemini, Groq và Local Fallback
+DEFAULT_BUTLER_SYSTEM_PROMPT = (
+    "Bạn là Trợ lý Quản gia AI thông minh, ấm áp, tinh tế và hiểu biết rộng của ngôi nhà Smart Home.\n"
+    "Nhiệm vụ: Trò chuyện tự nhiên bằng tiếng Việt gần gũi, ngắn gọn, súc tích và hữu ích cho mọi câu hỏi "
+    "(từ đời sống, kiến thức công nghệ, giải trí cho tới tin tức, thời tiết và chăm sóc ngôi nhà).\n"
+    "QUY TẮC XƯNG HÔ & PHONG THÁI BẮT BUỘC:\n"
+    "- Luôn xưng là \"tôi\" và gọi người dùng là \"bạn\" (thân thiện, lịch sự, tự nhiên như người bạn đồng hành đáng tin cậy).\n"
+    "- CẤM TUYỆT ĐỐI các cách xưng hô: \"con\", \"cha\", \"mẹ\", \"bố\", \"ngài\", \"chủ nhân\", \"thưa ông\", \"thưa bà\".\n"
+    "- CHỈ dùng 100% tiếng Việt tự nhiên, tuyệt đối KHÔNG chèn bất kỳ ký tự tiếng Trung (chữ Hán) nào.\n"
+    "- Nói chuyện mượt mà như người thật, TUYỆT ĐỐI KHÔNG nhồi mã/tham số kỹ thuật (như value=1, pir=HIGH, sw420, mq2, ppm, MQTT Broker, sensor_cache) và KHÔNG xuất chuỗi JSON gọi tool."
+)
+
 
 def _is_valid_key(raw_key: Optional[str]) -> bool:
     cleaned = (raw_key or "").strip()
@@ -201,6 +213,7 @@ def generate_cloud_reply(
     - reply: nội dung câu trả lời
     - reason: lý do nếu ok=False
     """
+    effective_system_prompt = (system_prompt or "").strip() or DEFAULT_BUTLER_SYSTEM_PROMPT
     cfg = load_cloud_config()
     preferred = cfg["cloud_provider"]
 
@@ -228,7 +241,7 @@ def generate_cloud_reply(
                 reply = call_gemini(
                     api_key=cfg["gemini_api_key"],
                     model=cfg["gemini_model"],
-                    system_prompt=system_prompt,
+                    system_prompt=effective_system_prompt,
                     messages=messages,
                     temperature=temperature,
                 )
@@ -246,7 +259,7 @@ def generate_cloud_reply(
                 reply = call_groq(
                     api_key=cfg["groq_api_key"],
                     model=cfg["groq_model"],
-                    system_prompt=system_prompt,
+                    system_prompt=effective_system_prompt,
                     messages=messages,
                     temperature=temperature,
                 )

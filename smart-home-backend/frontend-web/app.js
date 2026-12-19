@@ -30,12 +30,16 @@
   const SPEECH_RATE_KEY = "smart_home_speech_rate";
 
   function readBoolStorage(key, defaultValue = true) {
-    const raw = localStorage.getItem(key);
-    if (raw === null) {
-      localStorage.setItem(key, String(defaultValue));
-      return defaultValue;
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw === "true") return true;
+      if (raw === "false") return false;
+      localStorage.setItem(key, String(Boolean(defaultValue)));
+      return Boolean(defaultValue);
+    } catch (err) {
+      console.error("[TTS ERROR]", err);
+      return Boolean(defaultValue);
     }
-    return raw === "true";
   }
 
   function readVoiceModelStorage() {
@@ -89,13 +93,15 @@
 
   const ROUTE_META = {
     local_iot: { label: "🏠 Local IoT", cls: "route-local-iot" },
-    cloud_gemini: { label: "✦ Gemini AI", cls: "route-gemini" },
+    cloud_gemini: { label: "☀ Gemini AI", cls: "route-gemini" },
     cloud_groq: { label: "⚡ Groq AI", cls: "route-groq" },
     local_fallback: { label: "💻 Local Fallback", cls: "route-fallback" },
     emergency_auto: { label: "🚨 Khẩn cấp tự động", cls: "route-emergency" },
     autonomy_safety: { label: "🛡 Phản xạ an toàn", cls: "route-emergency" },
     autonomy_routine: { label: "🤖 AI Tự động", cls: "route-autonomy" },
     autonomy_sensor: { label: "📡 Thông báo cảm biến", cls: "route-local-iot" },
+    scene: { label: "🏠 Kịch bản", cls: "route-gemini" },
+    schedule: { label: "⏰ Hẹn giờ", cls: "route-gemini" },
   };
 
   // --------------------------------------------------------------------------
@@ -117,6 +123,11 @@
     topbarSpeakBtn: document.getElementById("topbarSpeakBtn"),
     topbarSpeakIcon: document.getElementById("topbarSpeakIcon"),
     topbarSpeakLabel: document.getElementById("topbarSpeakLabel"),
+    testSpeakerBtn: document.getElementById("testSpeakerBtn"),
+    sidebarTestSpeakerBtn: document.getElementById("sidebarTestSpeakerBtn"),
+    autoplayBlockedBanner: document.getElementById("autoplayBlockedBanner"),
+    autoplayBlockedText: document.getElementById("autoplayBlockedText"),
+    butlerAudio: document.getElementById("butlerAudio"),
     toggleAutoSendVoice: document.getElementById("toggleAutoSendVoice"),
     toggleAutoSpeak: document.getElementById("toggleAutoSpeak"),
     selectVoiceModel: document.getElementById("selectVoiceModel"),
@@ -128,6 +139,9 @@
     routinesList: document.getElementById("routinesList"),
     sessionsList: document.getElementById("sessionsList"),
     refreshSessionsBtn: document.getElementById("refreshSessionsBtn"),
+    schedulesCount: document.getElementById("schedulesCount"),
+    schedulesList: document.getElementById("schedulesList"),
+    refreshSchedulesBtn: document.getElementById("refreshSchedulesBtn"),
     emergencyBanner: document.getElementById("emergencyBanner"),
     emergencyText: document.getElementById("emergencyText"),
     dismissEmergencyBtn: document.getElementById("dismissEmergencyBtn"),
@@ -198,6 +212,12 @@
   const renderedMessageIds = new Set();
 
   // Trạng thái Voice (STT & Neural/Browser TTS)
+  const TEST_SPEAKER_TEXT = "Xin chào, loa quản gia AI đã hoạt động bình thường.";
+  const SILENT_WAV_DATA_URI =
+    "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+  const TTS_FETCH_TIMEOUT_MS = 20000;
+  const TTS_MAX_QUEUE_LENGTH = 10;
+
   let autoSendVoice = readBoolStorage(AUTO_SEND_VOICE_KEY, true);
   let autoSpeakReply = readBoolStorage(AUTO_SPEAK_KEY, true);
   let selectedVoiceModel = readVoiceModelStorage();
@@ -207,12 +227,158 @@
   let speechBaseText = "";
   let latestRecognizedText = "";
   let hadRecognitionError = false;
+
   let activeSpeakBtn = null;
   let activeAudio = null;
+  let audioCtx = null;
+  let audioUnlocked = false;
+  let isUnlockingAudio = false;
+  let lastUnlockAttemptTs = 0;
+  let globalUnlockListenersAttached = false;
   let activeAudioUrl = null;
   let activeTtsController = null;
+  let activePlaybackCancel = null;
+  let isSpeaking = false;
+  const ttsQueue = [];
   let ttsPlaybackSeq = 0;
+  let ttsRunSeq = 0;
+  let activeRunId = 0;
+  let lastBlockedTtsItem = null;
   let cachedViVoice = null;
+
+  // Luôn tái sử dụng duy nhất phần tử <audio id="butlerAudio"> cố định trong DOM
+  function getSharedAudioElement() {
+    if (!els.butlerAudio) {
+      els.butlerAudio = document.getElementById("butlerAudio");
+    }
+    if (!els.butlerAudio) {
+      const fallbackEl = document.createElement("audio");
+      fallbackEl.id = "butlerAudio";
+      fallbackEl.setAttribute("playsinline", "");
+      fallbackEl.preload = "auto";
+      document.body.appendChild(fallbackEl);
+      els.butlerAudio = fallbackEl;
+    }
+    return els.butlerAudio;
+  }
+
+  function handleGlobalUnlockGesture(event) {
+    if (
+      event &&
+      event.type === "keydown" &&
+      ["Shift", "Control", "Alt", "Meta", "CapsLock"].includes(event.key)
+    ) {
+      return;
+    }
+    unlockAudioPlayback(false);
+  }
+
+  function attachGlobalUnlockListeners() {
+    if (globalUnlockListenersAttached) return;
+    globalUnlockListenersAttached = true;
+    document.addEventListener("pointerdown", handleGlobalUnlockGesture, true);
+    document.addEventListener("keydown", handleGlobalUnlockGesture, true);
+  }
+
+  function detachGlobalUnlockListeners() {
+    if (!globalUnlockListenersAttached) return;
+    globalUnlockListenersAttached = false;
+    document.removeEventListener("pointerdown", handleGlobalUnlockGesture, true);
+    document.removeEventListener("keydown", handleGlobalUnlockGesture, true);
+  }
+
+  // Mở khóa Autoplay đồng bộ ngay trong user gesture thực (Send/Enter/Click/Mic/Pointer)
+  function unlockAudioPlayback(force = false) {
+    // 1. Tạo hoặc đánh thức AudioContext đồng bộ nếu đang suspended
+    try {
+      const AudioCtxCtor = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtxCtor) {
+        if (!audioCtx) {
+          audioCtx = new AudioCtxCtor();
+        }
+        if (audioCtx.state === "suspended") {
+          const resumePromise = audioCtx.resume();
+          if (resumePromise && typeof resumePromise.catch === "function") {
+            resumePromise.catch((err) => {
+              console.error("[TTS ERROR]", err);
+            });
+          }
+        }
+        if (audioCtx.state === "running" && !audioUnlocked) {
+          const buffer = audioCtx.createBuffer(1, 1, 22050);
+          const srcNode = audioCtx.createBufferSource();
+          srcNode.buffer = buffer;
+          srcNode.connect(audioCtx.destination);
+          srcNode.start(0);
+        }
+      }
+    } catch (err) {
+      console.error("[TTS ERROR]", err);
+    }
+
+    // 2. Chạy play + pause file WAV câm đồng bộ trên #butlerAudio
+    if (isSpeaking) return;
+    if (isUnlockingAudio) return;
+    const now = Date.now();
+    if (!force && audioUnlocked) return;
+    if (force && now - lastUnlockAttemptTs < 250) return;
+
+    const audio = getSharedAudioElement();
+    if (!audio) return;
+
+    isUnlockingAudio = true;
+    lastUnlockAttemptTs = now;
+    try {
+      audio.onended = null;
+      audio.onerror = null;
+      audio.onloadedmetadata = null;
+      audio.muted = false;
+      audio.volume = 1;
+      audio.src = SILENT_WAV_DATA_URI;
+
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.then === "function") {
+        playPromise
+          .then(() => {
+            isUnlockingAudio = false;
+            audioUnlocked = true;
+            if (audio.src === SILENT_WAV_DATA_URI) {
+              audio.pause();
+              try {
+                audio.currentTime = 0;
+              } catch (_) {
+                // noop
+              }
+            }
+            if (!audioCtx || audioCtx.state === "running") {
+              detachGlobalUnlockListeners();
+            }
+          })
+          .catch((err) => {
+            isUnlockingAudio = false;
+            if (err && err.name === "AbortError") {
+              return;
+            }
+            audioUnlocked = false;
+            console.error("[TTS ERROR]", err);
+          });
+      } else {
+        audio.pause();
+        try {
+          audio.currentTime = 0;
+        } catch (_) {
+          // noop
+        }
+        isUnlockingAudio = false;
+        audioUnlocked = true;
+        detachGlobalUnlockListeners();
+      }
+    } catch (err) {
+      isUnlockingAudio = false;
+      audioUnlocked = false;
+      console.error("[TTS ERROR]", err);
+    }
+  }
 
   // --------------------------------------------------------------------------
   // 3. Tiện ích giao diện (Toast, Theme, Sidebar, Cuộn trang)
@@ -521,6 +687,8 @@
           handleAutonomyAction(msg);
         } else if (msg.type === "sensor_alert") {
           handleSensorAlert(msg);
+        } else if (msg.type === "schedule_executed") {
+          handleScheduleExecuted(msg);
         } else if (msg.type === "autonomy_suggestion") {
           handleAutonomySuggestion(msg);
         }
@@ -787,7 +955,7 @@
     fetchChatSessions();
 
     if (autoSpeakReply) {
-      speakText(text, rendered.speakBtn);
+      speakText(text, rendered.speakBtn, { interrupt: true, isAuto: true });
     }
   }
 
@@ -803,7 +971,7 @@
     });
     showToast(text, "error");
     if (autoSpeakReply) {
-      speakText(text, rendered.speakBtn);
+      speakText(text, rendered.speakBtn, { interrupt: true, isAuto: true });
     }
   }
 
@@ -825,7 +993,7 @@
         },
       });
     }
-    appendMessage(
+    const rendered = appendMessage(
       "assistant",
       text,
       msg.action && msg.action.tool ? msg.action : null,
@@ -838,6 +1006,9 @@
     );
     fetchAutonomyStatus();
     fetchChatSessions();
+    if (autoSpeakReply) {
+      speakText(text, rendered.speakBtn, { interrupt: false, isAuto: true });
+    }
   }
 
   function handleSensorAlert(msg) {
@@ -867,7 +1038,98 @@
     showToast(text, "warn");
     fetchChatSessions();
     if (autoSpeakReply) {
-      speakText(text, rendered.speakBtn);
+      speakText(text, rendered.speakBtn, { interrupt: false, isAuto: true });
+    }
+  }
+
+  function handleScheduleExecuted(msg) {
+    if (markMessageRendered(msg.message_id)) return;
+    const text = msg.content || msg.message || "Đến giờ hẹn rồi, tôi vừa thực hiện yêu cầu cho bạn xong nhé.";
+    const rendered = appendMessage("assistant", text, null, Boolean(msg.mqtt_published), {
+      msgType: "schedule_executed",
+      bubbleClass: "proactive-bubble",
+      route: "schedule",
+      timestampHcm: msg.timestamp_hcm || "",
+    });
+    showToast(text, "success");
+    fetchSchedules();
+    fetchChatSessions();
+    if (autoSpeakReply) {
+      speakText(text, rendered.speakBtn, { interrupt: false, isAuto: true });
+    }
+  }
+
+  function renderSchedulesList(tasks) {
+    if (!els.schedulesList) return;
+    const list = Array.isArray(tasks) ? tasks : [];
+    if (els.schedulesCount) {
+      els.schedulesCount.textContent = String(list.length);
+    }
+    els.schedulesList.innerHTML = "";
+
+    if (list.length === 0) {
+      const empty = document.createElement("span");
+      empty.className = "control-meta";
+      empty.textContent = "Chưa có lịch hẹn nào đang chờ.";
+      els.schedulesList.appendChild(empty);
+      return;
+    }
+
+    list.forEach((task) => {
+      const item = document.createElement("div");
+      item.className = "schedule-item";
+
+      const main = document.createElement("div");
+      main.className = "schedule-item-main";
+
+      const title = document.createElement("div");
+      title.className = "schedule-item-title";
+      title.textContent = task.description || "Lịch hẹn";
+      title.title = task.description || "";
+
+      const timeEl = document.createElement("div");
+      timeEl.className = "schedule-item-time";
+      timeEl.textContent = `⏰ ${formatShortHcmTime(task.execute_at)}`;
+
+      main.appendChild(title);
+      main.appendChild(timeEl);
+
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "schedule-cancel-btn";
+      cancelBtn.title = "Hủy lịch hẹn này";
+      cancelBtn.setAttribute("aria-label", "Hủy lịch hẹn");
+      cancelBtn.textContent = "×";
+      cancelBtn.addEventListener("click", () => cancelScheduleById(task.id));
+
+      item.appendChild(main);
+      item.appendChild(cancelBtn);
+      els.schedulesList.appendChild(item);
+    });
+  }
+
+  async function fetchSchedules() {
+    try {
+      const res = await fetch(`${API_BASE}/api/schedules`);
+      if (!res.ok) return;
+      const data = await res.json();
+      renderSchedulesList(data.schedules || []);
+    } catch {
+      // noop
+    }
+  }
+
+  async function cancelScheduleById(taskId) {
+    if (!taskId) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/schedules/${encodeURIComponent(taskId)}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await fetchSchedules();
+      showToast("Đã hủy lịch hẹn.", "success");
+    } catch (err) {
+      showToast(`Không thể hủy lịch hẹn: ${err.message}`, "error");
     }
   }
 
@@ -878,7 +1140,7 @@
       suggestion: msg.suggested_action || null,
     });
     if (autoSpeakReply) {
-      speakText(text, rendered.speakBtn);
+      speakText(text, rendered.speakBtn, { interrupt: false, isAuto: true });
     }
   }
 
@@ -904,21 +1166,35 @@
     if (els.topbarSpeakBtn) {
       els.topbarSpeakBtn.classList.toggle("active", autoSpeakReply);
       els.topbarSpeakBtn.setAttribute("aria-pressed", String(autoSpeakReply));
-      els.topbarSpeakIcon.textContent = autoSpeakReply ? "🔊" : "🔇";
-      els.topbarSpeakLabel.textContent = autoSpeakReply ? "Tự đọc" : "Tắt loa";
+      if (els.topbarSpeakIcon) {
+        els.topbarSpeakIcon.textContent = autoSpeakReply ? "🔊" : "🔇";
+      }
+      if (els.topbarSpeakLabel) {
+        els.topbarSpeakLabel.textContent = autoSpeakReply ? "Tự đọc" : "Tắt loa";
+      }
     }
   }
 
   function setAutoSendVoice(enabled) {
     autoSendVoice = Boolean(enabled);
-    localStorage.setItem(AUTO_SEND_VOICE_KEY, String(autoSendVoice));
+    try {
+      localStorage.setItem(AUTO_SEND_VOICE_KEY, String(autoSendVoice));
+    } catch (err) {
+      console.error("[TTS ERROR]", err);
+    }
     syncVoiceSettingsUI();
   }
 
   function setAutoSpeakReply(enabled) {
     autoSpeakReply = Boolean(enabled);
-    localStorage.setItem(AUTO_SPEAK_KEY, String(autoSpeakReply));
+    try {
+      localStorage.setItem(AUTO_SPEAK_KEY, String(autoSpeakReply));
+    } catch (err) {
+      console.error("[TTS ERROR]", err);
+    }
     if (!autoSpeakReply) {
+      lastBlockedTtsItem = null;
+      hideAutoplayBlockedBanner();
       stopSpeaking();
     }
     syncVoiceSettingsUI();
@@ -926,19 +1202,80 @@
 
   function setVoiceModel(model) {
     selectedVoiceModel = model || "vi-VN-NamMinhNeural";
-    localStorage.setItem(VOICE_MODEL_KEY, selectedVoiceModel);
+    try {
+      localStorage.setItem(VOICE_MODEL_KEY, selectedVoiceModel);
+    } catch (err) {
+      console.error("[TTS ERROR]", err);
+    }
     syncVoiceSettingsUI();
   }
 
   function setSpeechRate(rate) {
     speechRate = Number(parseFloat(rate || "1.05").toFixed(2));
-    localStorage.setItem(SPEECH_RATE_KEY, String(speechRate));
+    try {
+      localStorage.setItem(SPEECH_RATE_KEY, String(speechRate));
+    } catch (err) {
+      console.error("[TTS ERROR]", err);
+    }
     syncVoiceSettingsUI();
   }
 
   function formatEdgeRateParam(rateFloat) {
     const pct = Math.round((Number(rateFloat || 1.05) - 1.0) * 100);
     return pct >= 0 ? `+${pct}%` : `${pct}%`;
+  }
+
+  function showAutoplayBlockedBanner(blockedItem) {
+    if (blockedItem && blockedItem.rawText) {
+      lastBlockedTtsItem = blockedItem;
+    }
+    if (!els.autoplayBlockedBanner) return;
+    if (els.autoplayBlockedText) {
+      els.autoplayBlockedText.textContent =
+        "🔇 Trình duyệt đang chặn tự phát tiếng — bấm vào đây để bật âm thanh";
+    }
+    els.autoplayBlockedBanner.classList.remove("hidden");
+    els.autoplayBlockedBanner.style.display = "flex";
+  }
+
+  function hideAutoplayBlockedBanner() {
+    if (!els.autoplayBlockedBanner) return;
+    els.autoplayBlockedBanner.classList.add("hidden");
+    els.autoplayBlockedBanner.style.display = "none";
+  }
+
+  function handleAutoplayBannerActivate() {
+    const pending = lastBlockedTtsItem;
+    lastBlockedTtsItem = null;
+    hideAutoplayBlockedBanner();
+    stopSpeaking();
+    unlockAudioPlayback(true);
+    if (pending && pending.rawText) {
+      const btn = pending.triggerBtn && pending.triggerBtn.isConnected ? pending.triggerBtn : null;
+      speakText(pending.rawText, btn, {
+        interrupt: false,
+        isAuto: false,
+      });
+    } else {
+      speakText(TEST_SPEAKER_TEXT, els.testSpeakerBtn || null, {
+        interrupt: false,
+        isAuto: false,
+      });
+    }
+  }
+
+  function handleTestSpeakerClick(btn) {
+    if (btn && activeSpeakBtn === btn && isSpeaking) {
+      stopSpeaking();
+      return;
+    }
+    stopSpeaking();
+    unlockAudioPlayback(true);
+    hideAutoplayBlockedBanner();
+    speakText(TEST_SPEAKER_TEXT, btn || null, {
+      interrupt: false,
+      isAuto: false,
+    });
   }
 
   // Làm sạch văn bản trước khi đọc TTS (bỏ markdown, JSON, ký tự đặc biệt & thuật ngữ kỹ thuật)
@@ -975,40 +1312,85 @@
     return preferred;
   }
 
+  function setSpeakButtonActive(btn) {
+    if (!btn) return;
+    if (!btn.dataset.idleHtml) {
+      btn.dataset.idleHtml = btn.innerHTML;
+    }
+    activeSpeakBtn = btn;
+    btn.classList.add("speaking");
+    btn.setAttribute("aria-pressed", "true");
+    if (btn.id === "testSpeakerBtn") {
+      btn.innerHTML =
+        '<span aria-hidden="true">⏹</span><span class="voice-pill-label">Đang phát</span>';
+    } else if (btn.id === "sidebarTestSpeakerBtn") {
+      btn.innerHTML = "⏹ Đang phát thử...";
+    } else {
+      btn.innerHTML = '<span aria-hidden="true">⏹</span><span>Dừng đọc</span>';
+    }
+  }
+
   function resetSpeakButtonVisual(btn) {
     if (!btn) return;
     btn.classList.remove("speaking");
     btn.setAttribute("aria-pressed", "false");
-    btn.innerHTML = '<span aria-hidden="true">🔊</span><span>Nghe lại</span>';
+    if (btn.dataset.idleHtml) {
+      btn.innerHTML = btn.dataset.idleHtml;
+    } else if (btn.id === "testSpeakerBtn") {
+      btn.innerHTML =
+        '<span aria-hidden="true">🔉</span><span class="voice-pill-label">Test loa</span>';
+    } else if (btn.id === "sidebarTestSpeakerBtn") {
+      btn.innerHTML = "🔊 Test loa";
+    } else {
+      btn.innerHTML = '<span aria-hidden="true">🔊</span><span>Nghe lại</span>';
+    }
   }
 
   function stopSpeaking() {
     ttsPlaybackSeq += 1;
+    activeRunId = 0;
+    ttsQueue.length = 0;
 
     if (activeTtsController) {
       try {
         activeTtsController.abort();
-      } catch {
-        // noop
+      } catch (err) {
+        console.error("[TTS ERROR]", err);
       }
       activeTtsController = null;
     }
 
-    if (activeAudio) {
+    if (activePlaybackCancel) {
+      const cancelFn = activePlaybackCancel;
+      activePlaybackCancel = null;
       try {
-        activeAudio.pause();
-        activeAudio.currentTime = 0;
-      } catch {
-        // noop
+        cancelFn();
+      } catch (err) {
+        console.error("[TTS ERROR]", err);
       }
-      activeAudio = null;
     }
+
+    const audio = els.butlerAudio || document.getElementById("butlerAudio");
+    if (audio) {
+      try {
+        audio.onended = null;
+        audio.onerror = null;
+        audio.onloadedmetadata = null;
+        audio.pause();
+        if (audio.readyState > 0) {
+          audio.currentTime = 0;
+        }
+      } catch (err) {
+        console.error("[TTS ERROR]", err);
+      }
+    }
+    activeAudio = null;
 
     if (activeAudioUrl) {
       try {
         URL.revokeObjectURL(activeAudioUrl);
-      } catch {
-        // noop
+      } catch (err) {
+        console.error("[TTS ERROR]", err);
       }
       activeAudioUrl = null;
     }
@@ -1016,159 +1398,409 @@
     if ("speechSynthesis" in window) {
       try {
         window.speechSynthesis.cancel();
-      } catch {
-        // noop
+      } catch (err) {
+        console.error("[TTS ERROR]", err);
       }
     }
+
     if (activeSpeakBtn) {
       resetSpeakButtonVisual(activeSpeakBtn);
       activeSpeakBtn = null;
     }
+
+    isSpeaking = false;
   }
 
-  function speakWithBrowserTTS(cleaned, triggerBtn = null, seq = ttsPlaybackSeq) {
-    if (seq !== ttsPlaybackSeq) return;
-    if (!("speechSynthesis" in window)) {
-      if (triggerBtn && activeSpeakBtn === triggerBtn) {
-        resetSpeakButtonVisual(triggerBtn);
-        activeSpeakBtn = null;
+  function speakWithBrowserTTS(cleaned, seq = ttsPlaybackSeq, runId = activeRunId) {
+    return new Promise((resolve) => {
+      if (seq !== ttsPlaybackSeq || (runId && activeRunId !== runId)) {
+        resolve();
+        return;
       }
-      return;
-    }
-
-    const utterance = new SpeechSynthesisUtterance(cleaned);
-    utterance.lang = "vi-VN";
-    utterance.rate = speechRate;
-    utterance.pitch = 1.0;
-
-    const voice = cachedViVoice || pickVietnameseVoice();
-    if (voice) {
-      utterance.voice = voice;
-    }
-
-    if (triggerBtn) {
-      activeSpeakBtn = triggerBtn;
-      triggerBtn.classList.add("speaking");
-      triggerBtn.setAttribute("aria-pressed", "true");
-      triggerBtn.innerHTML = '<span aria-hidden="true">⏹</span><span>Dừng đọc</span>';
-    }
-
-    const cleanup = () => {
-      if (triggerBtn && activeSpeakBtn === triggerBtn) {
-        resetSpeakButtonVisual(triggerBtn);
-        activeSpeakBtn = null;
+      if (!("speechSynthesis" in window)) {
+        console.error("[TTS ERROR]", new Error("Browser speechSynthesis is unavailable"));
+        resolve();
+        return;
       }
-    };
 
-    utterance.onend = cleanup;
-    utterance.onerror = cleanup;
+      let settled = false;
+      let watchdog = null;
 
-    try {
-      window.speechSynthesis.speak(utterance);
-    } catch {
-      cleanup();
-    }
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (watchdog) {
+          clearTimeout(watchdog);
+          watchdog = null;
+        }
+        if (activePlaybackCancel === cancelBrowserTts) {
+          activePlaybackCancel = null;
+        }
+        resolve();
+      };
+
+      const cancelBrowserTts = () => {
+        try {
+          window.speechSynthesis.cancel();
+        } catch (err) {
+          console.error("[TTS ERROR]", err);
+        }
+        finish();
+      };
+
+      activePlaybackCancel = cancelBrowserTts;
+
+      try {
+        window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(cleaned);
+        utterance.lang = "vi-VN";
+        utterance.rate = speechRate;
+        utterance.pitch = 1.0;
+
+        const voice = cachedViVoice || pickVietnameseVoice();
+        if (voice) {
+          utterance.voice = voice;
+        }
+
+        utterance.onend = finish;
+        utterance.onerror = (ev) => {
+          const errCode = ev && ev.error ? ev.error : "";
+          if (errCode !== "canceled" && errCode !== "interrupted") {
+            console.error("[TTS ERROR]", ev || new Error("speechSynthesis error"));
+          }
+          finish();
+        };
+
+        const maxMs = Math.max(15000, Math.min(90000, cleaned.length * 180));
+        watchdog = setTimeout(() => {
+          console.error("[TTS ERROR]", new Error(`speechSynthesis timeout after ${maxMs}ms`));
+          cancelBrowserTts();
+        }, maxMs);
+
+        window.speechSynthesis.speak(utterance);
+        if (window.speechSynthesis.paused) {
+          window.speechSynthesis.resume();
+        }
+      } catch (err) {
+        console.error("[TTS ERROR]", err);
+        finish();
+      }
+    });
   }
 
-  async function speakText(rawText, triggerBtn = null) {
-    const isThisBtnPlaying =
-      triggerBtn &&
-      activeSpeakBtn === triggerBtn &&
-      ((activeAudio && !activeAudio.paused) ||
-        activeTtsController !== null ||
-        ("speechSynthesis" in window && window.speechSynthesis.speaking));
-
-    // Nếu bấm lại chính nút đang phát -> dừng đọc
-    if (isThisBtnPlaying) {
-      stopSpeaking();
-      return;
-    }
-
-    stopSpeaking();
-
-    const cleaned = cleanTextForSpeech(rawText);
-    if (!cleaned) return;
-
-    const currentSeq = ttsPlaybackSeq;
-
-    if (triggerBtn) {
-      activeSpeakBtn = triggerBtn;
-      triggerBtn.classList.add("speaking");
-      triggerBtn.setAttribute("aria-pressed", "true");
-      triggerBtn.innerHTML = '<span aria-hidden="true">⏹</span><span>Dừng đọc</span>';
-    }
-
-    // Nếu người dùng chọn Giọng mặc định trình duyệt -> dùng speechSynthesis luôn
-    if (selectedVoiceModel === "browser") {
-      speakWithBrowserTTS(cleaned, triggerBtn, currentSeq);
-      return;
-    }
-
-    // Ưu tiên gọi Neural TTS Streaming (POST /api/tts/stream -> fallback /api/tts -> fallback Web Speech API)
+  async function fetchSingleTtsEndpoint(endpoint, payload, currentSeq, runId) {
     const controller = new AbortController();
     activeTtsController = controller;
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        controller.abort();
+      } catch (err) {
+        console.error("[TTS ERROR]", err);
+      }
+    }, TTS_FETCH_TIMEOUT_MS);
+
     try {
-      const payload = JSON.stringify({
-        text: rawText,
-        voice: selectedVoiceModel,
-        rate: formatEdgeRateParam(speechRate),
-      });
-      let res = await fetch(`${API_BASE}/api/tts/stream`, {
+      const resp = await fetch(`${API_BASE}${endpoint}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: payload,
         signal: controller.signal,
       });
-      if (!res.ok) {
-        res = await fetch(`${API_BASE}/api/tts`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: payload,
-          signal: controller.signal,
-        });
+      if (!resp.ok) {
+        throw new Error(`${endpoint} HTTP ${resp.status}`);
       }
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await resp.blob();
+      if (!blob || blob.size < 100) {
+        throw new Error(`${endpoint} trả về audio rỗng (${blob ? blob.size : 0} bytes)`);
+      }
+      return blob.type && blob.type.startsWith("audio/")
+        ? blob
+        : new Blob([blob], { type: "audio/mpeg" });
+    } catch (err) {
+      if (timedOut) {
+        throw new Error(`${endpoint} timeout sau ${TTS_FETCH_TIMEOUT_MS}ms`);
+      }
+      if (currentSeq !== ttsPlaybackSeq || activeRunId !== runId) {
+        const abortErr = new Error("TTS cancelled");
+        abortErr.name = "AbortError";
+        throw abortErr;
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      if (activeTtsController === controller) {
+        activeTtsController = null;
+      }
+    }
+  }
 
-      const blob = await res.blob();
-      if (currentSeq !== ttsPlaybackSeq || blob.size < 100) {
-        if (activeAudioUrl) URL.revokeObjectURL(activeAudioUrl);
+  function playAudioOnButlerElement(audio, objectUrl, currentSeq, runId) {
+    return new Promise((resolve, reject) => {
+      if (currentSeq !== ttsPlaybackSeq || activeRunId !== runId) {
+        resolve();
         return;
       }
 
-      activeTtsController = null;
-      const url = URL.createObjectURL(blob);
-      activeAudioUrl = url;
-      const audio = new Audio(url);
-      activeAudio = audio;
+      let settled = false;
+      let watchdog = null;
 
-      const finishAudio = () => {
-        if (activeAudio === audio) activeAudio = null;
-        if (activeAudioUrl === url) {
-          URL.revokeObjectURL(url);
+      const cleanupListeners = () => {
+        if (watchdog) {
+          clearTimeout(watchdog);
+          watchdog = null;
+        }
+        audio.onended = null;
+        audio.onerror = null;
+        audio.onloadedmetadata = null;
+        if (activePlaybackCancel === cancelAudio) {
+          activePlaybackCancel = null;
+        }
+      };
+
+      const settleResolve = () => {
+        if (settled) return;
+        settled = true;
+        cleanupListeners();
+        resolve();
+      };
+
+      const settleReject = (err) => {
+        if (settled) return;
+        settled = true;
+        cleanupListeners();
+        reject(err);
+      };
+
+      const cancelAudio = () => {
+        try {
+          audio.pause();
+        } catch (err) {
+          console.error("[TTS ERROR]", err);
+        }
+        settleResolve();
+      };
+
+      activePlaybackCancel = cancelAudio;
+
+      audio.onended = () => {
+        settleResolve();
+      };
+
+      audio.onerror = () => {
+        const mediaErr = audio.error;
+        const code = mediaErr ? mediaErr.code : "unknown";
+        const msg =
+          mediaErr && mediaErr.message
+            ? mediaErr.message
+            : `HTMLMediaElement error code ${code}`;
+        const err = new Error(`Butler audio playback error: ${msg}`);
+        err.name = code === 4 ? "NotSupportedError" : "MediaPlaybackError";
+        settleReject(err);
+      };
+
+      const scheduleWatchdog = (ms) => {
+        if (watchdog) clearTimeout(watchdog);
+        watchdog = setTimeout(() => {
+          const timeoutErr = new Error(`Butler audio playback timeout after ${ms}ms`);
+          timeoutErr.name = "PlaybackTimeoutError";
+          try {
+            audio.pause();
+          } catch (err) {
+            console.error("[TTS ERROR]", err);
+          }
+          settleReject(timeoutErr);
+        }, ms);
+      };
+
+      audio.onloadedmetadata = () => {
+        if (Number.isFinite(audio.duration) && audio.duration > 0) {
+          scheduleWatchdog(Math.ceil((audio.duration + 8) * 1000));
+        }
+      };
+
+      // Watchdog dự phòng chống treo nếu metadata không báo thời lượng
+      scheduleWatchdog(120000);
+
+      try {
+        audio.pause();
+        audio.muted = false;
+        audio.volume = 1;
+        audio.src = objectUrl;
+        activeAudio = audio;
+
+        const playPromise = audio.play();
+        if (playPromise && typeof playPromise.then === "function") {
+          playPromise
+            .then(() => {
+              audioUnlocked = true;
+              hideAutoplayBlockedBanner();
+              lastBlockedTtsItem = null;
+              detachGlobalUnlockListeners();
+            })
+            .catch((playErr) => {
+              settleReject(playErr);
+            });
+        } else {
+          audioUnlocked = true;
+          hideAutoplayBlockedBanner();
+          lastBlockedTtsItem = null;
+          detachGlobalUnlockListeners();
+        }
+      } catch (err) {
+        settleReject(err);
+      }
+    });
+  }
+
+  async function processTtsQueue() {
+    if (isSpeaking) return;
+    if (ttsQueue.length === 0) return;
+
+    const item = ttsQueue.shift();
+    if (!item || !item.cleaned) {
+      if (ttsQueue.length > 0) {
+        setTimeout(processTtsQueue, 0);
+      }
+      return;
+    }
+
+    isSpeaking = true;
+    const currentSeq = ttsPlaybackSeq;
+    const runId = ++ttsRunSeq;
+    activeRunId = runId;
+
+    const { rawText, cleaned, triggerBtn, isAuto } = item;
+    let localAudioUrl = null;
+
+    setSpeakButtonActive(triggerBtn);
+
+    try {
+      // Nếu người dùng chọn Giọng mặc định trình duyệt và máy có giọng tiếng Việt sẵn
+      if (selectedVoiceModel === "browser") {
+        const browserViVoice = cachedViVoice || pickVietnameseVoice();
+        if (browserViVoice) {
+          await speakWithBrowserTTS(cleaned, currentSeq, runId);
+          return;
+        }
+        console.warn(
+          "[TTS] Trình duyệt không có sẵn giọng tiếng Việt (speechSynthesis), tự chuyển sang phát âm thanh MP3 từ server."
+        );
+      }
+
+      // Ưu tiên gọi Server TTS Streaming: POST /api/tts/stream -> POST /api/tts -> Web Speech API
+      const voiceToRequest =
+        selectedVoiceModel === "browser" ? "vi-VN-NamMinhNeural" : selectedVoiceModel;
+      const payload = JSON.stringify({
+        text: cleaned,
+        voice: voiceToRequest,
+        rate: formatEdgeRateParam(speechRate),
+      });
+
+      let audioBlob = null;
+      try {
+        audioBlob = await fetchSingleTtsEndpoint("/api/tts/stream", payload, currentSeq, runId);
+      } catch (streamErr) {
+        if (streamErr && streamErr.name === "AbortError") throw streamErr;
+        console.error("[TTS ERROR]", streamErr);
+        audioBlob = await fetchSingleTtsEndpoint("/api/tts", payload, currentSeq, runId);
+      }
+
+      if (currentSeq !== ttsPlaybackSeq || activeRunId !== runId) {
+        return;
+      }
+
+      localAudioUrl = URL.createObjectURL(audioBlob);
+      activeAudioUrl = localAudioUrl;
+
+      const audio = getSharedAudioElement();
+      await playAudioOnButlerElement(audio, localAudioUrl, currentSeq, runId);
+    } catch (err) {
+      if (err && err.name === "AbortError") {
+        return;
+      }
+      if (currentSeq !== ttsPlaybackSeq || activeRunId !== runId) {
+        return;
+      }
+
+      console.error("[TTS ERROR]", err);
+
+      if (err && err.name === "NotAllowedError") {
+        // Trình duyệt chặn Autoplay -> hiện thanh thông báo có thể bấm để mở khóa & nghe ngay
+        showAutoplayBlockedBanner({ rawText, triggerBtn, isAuto });
+        return;
+      }
+
+      // Tự động lùi về giọng trình duyệt (tiếng Việt) khi /api/tts* lỗi hoặc không giải mã được audio
+      await speakWithBrowserTTS(cleaned, currentSeq, runId);
+    } finally {
+      if (localAudioUrl) {
+        try {
+          URL.revokeObjectURL(localAudioUrl);
+        } catch (revokeErr) {
+          console.error("[TTS ERROR]", revokeErr);
+        }
+        if (activeAudioUrl === localAudioUrl) {
           activeAudioUrl = null;
+        }
+      }
+
+      if (activeRunId === runId) {
+        const audio = els.butlerAudio || document.getElementById("butlerAudio");
+        if (audio && activeAudio === audio) {
+          audio.onended = null;
+          audio.onerror = null;
+          audio.onloadedmetadata = null;
+          activeAudio = null;
         }
         if (triggerBtn && activeSpeakBtn === triggerBtn) {
           resetSpeakButtonVisual(triggerBtn);
           activeSpeakBtn = null;
         }
-      };
+        activeRunId = 0;
+        isSpeaking = false;
 
-      audio.onended = finishAudio;
-      audio.onerror = () => {
-        finishAudio();
-        if (currentSeq === ttsPlaybackSeq) {
-          speakWithBrowserTTS(cleaned, triggerBtn, currentSeq);
+        if (ttsQueue.length > 0) {
+          setTimeout(() => {
+            processTtsQueue();
+          }, 0);
         }
-      };
-
-      await audio.play();
-    } catch (err) {
-      if (activeTtsController === controller) activeTtsController = null;
-      if (err && err.name === "AbortError") return;
-      if (currentSeq !== ttsPlaybackSeq) return;
-      // Tự động lùi về giọng trình duyệt khi mất mạng hoặc lỗi Neural TTS
-      speakWithBrowserTTS(cleaned, triggerBtn, currentSeq);
+      } else if (triggerBtn && activeSpeakBtn !== triggerBtn) {
+        resetSpeakButtonVisual(triggerBtn);
+      }
     }
+  }
+
+  function speakText(rawText, triggerBtn = null, options = {}) {
+    const interrupt = Boolean(options.interrupt);
+    const isAuto = options.isAuto !== undefined ? Boolean(options.isAuto) : !triggerBtn;
+
+    // Nếu bấm lại chính nút đang phát -> dừng đọc
+    if (triggerBtn && !isAuto && activeSpeakBtn === triggerBtn && isSpeaking) {
+      stopSpeaking();
+      return;
+    }
+
+    const cleaned = cleanTextForSpeech(rawText);
+    if (!cleaned) return;
+
+    if (interrupt) {
+      stopSpeaking();
+    }
+
+    if (ttsQueue.length >= TTS_MAX_QUEUE_LENGTH) {
+      ttsQueue.shift();
+    }
+
+    ttsQueue.push({
+      rawText: String(rawText),
+      cleaned,
+      triggerBtn,
+      isAuto,
+    });
+
+    processTtsQueue();
   }
 
   function setListeningUI(active) {
@@ -1192,8 +1824,9 @@
   }
 
   function startListening() {
-    // Chống dội âm (Anti-feedback): ngắt ngay giọng đọc AI khi người dùng bấm Micro
+    // Chống dội âm (Anti-feedback): ngắt ngay giọng đọc AI khi người dùng bấm Micro & mở khóa Autoplay đồng bộ
     stopSpeaking();
+    unlockAudioPlayback(true);
 
     if (isSending) {
       showToast("Quản gia đang xử lý câu trước, vui lòng đợi một lát.", "warn");
@@ -1303,6 +1936,7 @@
     if (!action || typeof action !== "object") return null;
 
     const tool = action.tool;
+    if (tool !== "control_device" && tool !== "get_sensor") return null;
     const args = action.args || {};
     const card = document.createElement("div");
     card.className = "action-card";
@@ -1476,9 +2110,15 @@
 
     if (role === "assistant") {
       const avatar = document.createElement("div");
-      avatar.className = "assistant-avatar";
+      avatar.className = isEmergencyMsg ? "assistant-avatar assistant-avatar-alert" : "assistant-avatar";
       avatar.setAttribute("aria-hidden", "true");
-      avatar.textContent = isEmergencyMsg ? "🚨" : "✦";
+      if (isEmergencyMsg) {
+        avatar.textContent = "🚨";
+      } else {
+        const dot = document.createElement("span");
+        dot.className = "assistant-avatar-dot";
+        avatar.appendChild(dot);
+      }
       row.appendChild(avatar);
     }
 
@@ -1542,7 +2182,16 @@
       speakBtn.setAttribute("aria-label", "Nghe lại câu trả lời của Quản gia AI");
       speakBtn.setAttribute("aria-pressed", "false");
       speakBtn.innerHTML = '<span aria-hidden="true">🔊</span><span>Nghe lại</span>';
-      speakBtn.addEventListener("click", () => speakText(content, speakBtn));
+      speakBtn.addEventListener("click", () => {
+        if (activeSpeakBtn === speakBtn && isSpeaking) {
+          stopSpeaking();
+          return;
+        }
+        stopSpeaking();
+        unlockAudioPlayback(true);
+        hideAutoplayBlockedBanner();
+        speakText(content, speakBtn, { interrupt: false, isAuto: false });
+      });
       actionsBar.appendChild(speakBtn);
 
       if (meta && meta.route && ROUTE_META[meta.route]) {
@@ -1579,7 +2228,9 @@
     const avatar = document.createElement("div");
     avatar.className = "assistant-avatar";
     avatar.setAttribute("aria-hidden", "true");
-    avatar.textContent = "✦";
+    const dot = document.createElement("span");
+    dot.className = "assistant-avatar-dot";
+    avatar.appendChild(dot);
 
     const indicator = document.createElement("div");
     indicator.className = "thinking-indicator";
@@ -1598,6 +2249,9 @@
   async function sendChatMessage(rawMessage) {
     const text = rawMessage.trim();
     if (!text || isSending) return;
+
+    // Đảm bảo âm thanh đã được mở khóa đồng bộ TRƯỚC khi await fetch('/api/chat')
+    unlockAudioPlayback(false);
 
     isSending = true;
     els.chatInput.value = "";
@@ -1637,9 +2291,15 @@
       );
 
       fetchChatSessions();
+      if (data.route === "schedule") {
+        fetchSchedules();
+      }
+      if (data.route === "scene") {
+        fetchAutonomyStatus();
+      }
 
       if (autoSpeakReply) {
-        speakText(replyText, rendered.speakBtn);
+        speakText(replyText, rendered.speakBtn, { interrupt: false, isAuto: true });
       }
     } catch (err) {
       thinkingRow.remove();
@@ -1787,7 +2447,7 @@
         }
         const msgType = m.message_type || m.msg_type || "normal";
         let extraClass;
-        if (msgType === "autonomy_action") extraClass = "proactive-bubble";
+        if (msgType === "autonomy_action" || msgType === "schedule_executed") extraClass = "proactive-bubble";
         else if (msgType === "sensor_alert") extraClass = "sensor-alert-bubble";
         appendMessage(
           m.role === "user" ? "user" : "assistant",
@@ -1834,13 +2494,37 @@
 
     els.themeToggleBtn.addEventListener("click", toggleTheme);
     els.topbarThemeBtn.addEventListener("click", toggleTheme);
-    els.topbarSpeakBtn.addEventListener("click", () => setAutoSpeakReply(!autoSpeakReply));
+    els.topbarSpeakBtn.addEventListener("click", () => {
+      const nextVal = !autoSpeakReply;
+      if (nextVal) unlockAudioPlayback(true);
+      setAutoSpeakReply(nextVal);
+    });
+    if (els.testSpeakerBtn) {
+      els.testSpeakerBtn.addEventListener("click", () =>
+        handleTestSpeakerClick(els.testSpeakerBtn)
+      );
+    }
+    if (els.sidebarTestSpeakerBtn) {
+      els.sidebarTestSpeakerBtn.addEventListener("click", () =>
+        handleTestSpeakerClick(els.sidebarTestSpeakerBtn)
+      );
+    }
+    if (els.autoplayBlockedBanner) {
+      els.autoplayBlockedBanner.addEventListener("click", handleAutoplayBannerActivate);
+      els.autoplayBlockedBanner.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          handleAutoplayBannerActivate();
+        }
+      });
+    }
     els.toggleAutoSendVoice.addEventListener("change", () =>
       setAutoSendVoice(els.toggleAutoSendVoice.checked)
     );
-    els.toggleAutoSpeak.addEventListener("change", () =>
-      setAutoSpeakReply(els.toggleAutoSpeak.checked)
-    );
+    els.toggleAutoSpeak.addEventListener("change", () => {
+      if (els.toggleAutoSpeak.checked) unlockAudioPlayback(true);
+      setAutoSpeakReply(els.toggleAutoSpeak.checked);
+    });
     if (els.selectVoiceModel) {
       els.selectVoiceModel.addEventListener("change", () =>
         setVoiceModel(els.selectVoiceModel.value)
@@ -1874,13 +2558,19 @@
         els.emergencyBanner.classList.add("hidden")
       );
     }
-    els.micBtn.addEventListener("click", startListening);
+    els.micBtn.addEventListener("click", () => {
+      unlockAudioPlayback(true);
+      startListening();
+    });
     els.newChatBtn.addEventListener("click", () => {
       stopSpeaking();
       resetConversation();
     });
     if (els.refreshSessionsBtn) {
       els.refreshSessionsBtn.addEventListener("click", fetchChatSessions);
+    }
+    if (els.refreshSchedulesBtn) {
+      els.refreshSchedulesBtn.addEventListener("click", fetchSchedules);
     }
     els.refreshHealthBtn.addEventListener("click", () => {
       fetchHealth();
@@ -1891,22 +2581,30 @@
     // 4 chip gợi ý lệnh nhanh
     document.querySelectorAll(".suggestion-chip").forEach((chip) => {
       chip.addEventListener("click", () => {
+        unlockAudioPlayback(true);
         const prompt = chip.getAttribute("data-prompt") || "";
         if (prompt) sendChatMessage(prompt);
       });
     });
+
+    // Mở khóa âm thanh đồng bộ ngay khi bấm nút Gửi
+    if (els.sendBtn) {
+      els.sendBtn.addEventListener("click", () => unlockAudioPlayback(true));
+    }
 
     // Tự giãn dòng + Enter để gửi, Shift+Enter xuống dòng
     els.chatInput.addEventListener("input", autoResizeTextarea);
     els.chatInput.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
+        unlockAudioPlayback(true);
         sendChatMessage(els.chatInput.value);
       }
     });
 
     els.chatForm.addEventListener("submit", (e) => {
       e.preventDefault();
+      unlockAudioPlayback(true);
       sendChatMessage(els.chatInput.value);
     });
 
@@ -1924,12 +2622,14 @@
     }
 
     bindEvents();
+    attachGlobalUnlockListeners();
     updateSendButtonState();
 
     fetchHealth();
     fetchSensors();
     fetchAutonomyStatus();
     fetchChatSessions();
+    fetchSchedules();
     loadChatHistory();
     connectWebSocket();
 

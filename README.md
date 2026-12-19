@@ -7,17 +7,20 @@ Hệ thống nhà thông minh tích hợp trợ lý **Quản gia AI** tiếng Vi
 ## 1. Kiến trúc hệ thống
 
 - **Hybrid Router (Bộ định tuyến AI lai):**
-  - **Local IoT (`Ollama` — `smart-butler`):** Xử lý nhanh, riêng tư các lệnh điều khiển thiết bị (`fan`, `light`, `door`) và kiểm tra cảm biến trong nhà, có bộ tiền xử lý sửa lỗi chính tả, gõ không dấu và viết tắt tiếng Việt.
+  - **Local IoT (`Ollama` — `smart-butler`):** Xử lý nhanh, riêng tư các lệnh điều khiển thiết bị (`fan`, `light`, `door`) và kiểm tra cảm biến trong nhà; tích hợp `rapidfuzz` và bộ tiền xử lý sửa lỗi chính tả, gõ không dấu, viết tắt và khẩu ngữ tiếng Việt tự nhiên.
   - **Cloud LLM (`Google Gemini` / `Groq`) + `Web Search`:** Xử lý mượt mọi câu hỏi ngoài lề (kiến thức kỹ thuật, đời sống, tin tức, thời tiết thời gian thực), tự động chuyển dự phòng sang mô hình cục bộ `qwen2.5:3b` khi thiếu key hoặc mất mạng.
+- **Kịch bản gộp (Scenes) & Hẹn giờ tự nhiên tiếng Việt (`scheduler_scenes.py`):**
+  - Kích hoạt nhanh 4 kịch bản mặc định (`Đi ngủ`, `Ra ngoài`, `Về nhà`, `Thư giãn`) hoặc tùy biến qua API `/api/scenes` (có độ trễ `0.25s` giữa các thiết bị để chống sụt áp và khóa an toàn tuyệt đối không tự mở khóa cửa/cổng).
+  - Hiểu tự nhiên các mốc thời gian tiếng Việt theo giờ TP.HCM (`"10 giây nữa"`, `"nửa tiếng nữa"`, `"lúc 22h30"`, `"6 giờ sáng"`), vòng lặp nền quét mỗi `5s`, tự thực thi, ghi log và thông báo lại vào khung chat qua WebSocket `schedule_executed`.
 - **Lưu trữ & Học thói quen (`SQLite` — `smart_home.db`):**
-  - Lưu vĩnh viễn lịch sử nhiều cuộc trò chuyện (`chat_sessions`, `chat_messages`), nhật ký điều khiển (`action_logs`), nhật ký môi trường (`sensor_logs`) và các thói quen sinh hoạt tự học (`learned_routines`) theo giờ chuẩn TP.HCM (`UTC+07:00`).
-- **Giọng nói tự nhiên hai chiều:**
+  - Lưu vĩnh viễn lịch sử nhiều cuộc trò chuyện (`chat_sessions`, `chat_messages`), nhật ký điều khiển (`action_logs`), nhật ký môi trường (`sensor_logs`), thói quen sinh hoạt tự học (`learned_routines`), kịch bản (`scenes`) và lịch hẹn (`scheduled_tasks`) theo giờ chuẩn TP.HCM (`UTC+07:00`).
+- **Giọng nói tự nhiên hai chiều (2 tầng dự phòng):**
   - Đầu vào nhận diện tiếng Việt bằng Web Speech API (STT).
-  - Đầu ra tổng hợp giọng nói tiếng Việt **Neural TTS Streaming** (`edge-tts` qua `POST /api/tts/stream` và `POST /api/tts`, tự lùi về giọng trình duyệt khi ngoại tuyến).
+  - Đầu ra tổng hợp giọng nói tiếng Việt qua `POST /api/tts/stream` và `POST /api/tts`: ưu tiên **Edge Neural TTS** (`edge-tts` — giọng `NamMinhNeural` / `HoaiMyNeural`), tự động chuyển dự phòng sang **`gTTS`** khi Edge gặp lỗi mạng/kết nối và cuối cùng là giọng trình duyệt `window.speechSynthesis`. Frontend dùng 1 thẻ `<audio id="butlerAudio">` cố định, mở khóa Autoplay đồng bộ theo thao tác người dùng, kèm nút **Test loa** và **Nghe lại** trên từng tin nhắn.
 - **Giám sát cảm biến thời gian thực & Chủ động báo cáo khẩn cấp:**
-  - Hỗ trợ **Gas MQ2** (tự bật quạt bếp 100% khi `>= 400 ppm`), **Nhiệt độ** (`>= 45°C`), **Chuyển động PIR** (cảnh báo đột nhập khi bật Chế độ Vắng nhà), **Ánh sáng CDS** (tự bật đèn hoặc cảnh báo thiếu sáng), và **Rung chấn / Động đất SW-420** (tự chèn báo cáo khẩn cấp, tổng hợp cảm biến khác, nháy đỏ UI và phát giọng nói cảnh báo).
+  - Hỗ trợ **Gas MQ2** (tự bật quạt bếp 100% khi `>= 400 ppm`), **Nhiệt độ** (`>= 45°C`), **Chuyển động PIR** (cảnh báo đột nhập khi bật Chế độ Vắng nhà), **Ánh sáng CDS** (tự bật đèn hoặc cảnh báo thiếu sáng), và **Rung chấn / Động đất SW-420** (tự chèn báo cáo khẩn cấp, nháy đỏ UI và phát giọng nói cảnh báo bằng văn phong tiếng Việt tự nhiên, không chèn thông số kỹ thuật gây nhiễu).
 - **Giao diện Web HTML thuần (`frontend-web`):**
-  - Không cần cài Node.js, chạy chung cổng `8000` tại `/app/`, hỗ trợ Dark/Light Mode, điện thoại, mạng LAN và Cloudflare Tunnel HTTPS.
+  - Không cần cài Node.js, chạy chung cổng `8000` tại `/app/`, tone màu **Vàng Cam** (Warm Amber/Orange) hiện đại kèm logo chính thức `logo.png`, bảng **Lịch hẹn** thời gian thực, hỗ trợ Dark/Light Mode, điện thoại, mạng LAN và Cloudflare Tunnel HTTPS.
 
 ---
 
@@ -158,6 +161,12 @@ curl -X POST http://localhost:8000/api/autonomy/train
 ```
 *(Bạn cũng có thể bấm trực tiếp nút **"⚡ Học thói quen ngay"** ở thanh bên trái trên giao diện `http://localhost:8000/app/`.)*
 
+### 4.5. Kiểm thử Kịch bản gộp (Scenes), Hẹn giờ tự nhiên & Loa đọc TTS
+- Nhập trực tiếp vào khung chat trên `http://localhost:8000/app/`:
+  - Kịch bản gộp: `"Tôi đi ngủ đây"`, `"Tôi ra ngoài nhé"`, `"Về nhà rồi"`.
+  - Hẹn giờ tự nhiên: `"10 giây nữa tắt đèn phòng khách"`, `"22h30 tắt quạt bếp"`, `"Hủy hẹn giờ tắt đèn"`.
+- Kiểm thử âm thanh giọng đọc: bấm nút **Test loa** ở thanh tiêu đề hoặc Sidebar, hoặc nút **Nghe lại** ngay dưới mỗi câu trả lời của Quản gia AI.
+
 ---
 
 ## 5. Triển khai chạy tự động 24/7
@@ -186,13 +195,14 @@ Dự án đã đóng gói sẵn bộ triển khai 24/7 không cần mở termina
 | `smart-home-backend/main.py` | Máy chủ FastAPI chính, cầu nối MQTT, REST API và WebSocket `/ws/sensors` |
 | `smart-home-backend/router.py` | Bộ định tuyến Hybrid Router (Local IoT, Cloud Gemini/Groq, Web Search, CJK Guardrail) |
 | `smart-home-backend/autonomy.py` | Tầng AI Tự trị: phản xạ an toàn khẩn cấp (Gas, Nhiệt độ, PIR, SW-420, CDS) và học thói quen |
-| `smart-home-backend/database.py` | Tầng cơ sở dữ liệu SQLite (lưu lịch sử chat đa phiên, nhật ký thao tác, cảm biến, thói quen) |
-| `smart-home-backend/tts_engine.py` | Bộ tổng hợp giọng nói tiếng Việt Neural TTS & Streaming (`edge-tts`) |
-| `smart-home-backend/text_normalizer.py` | Tiền xử lý tiếng Việt: sửa lỗi chính tả nhẹ, không dấu và viết tắt |
+| `smart-home-backend/scheduler_scenes.py` | Bộ xử lý Kịch bản gộp (Scenes) và Hẹn giờ tự nhiên tiếng Việt (vòng lặp nền 5s, chống sụt áp `0.25s`) |
+| `smart-home-backend/database.py` | Tầng cơ sở dữ liệu SQLite (lịch sử chat đa phiên, nhật ký thao tác, cảm biến, thói quen, kịch bản, lịch hẹn) |
+| `smart-home-backend/tts_engine.py` | Bộ tổng hợp giọng nói tiếng Việt 2 tầng (`edge-tts` Neural + tự động dự phòng `gTTS`) |
+| `smart-home-backend/text_normalizer.py` | Tiền xử lý tiếng Việt (`rapidfuzz`): sửa lỗi chính tả, không dấu, viết tắt và khẩu ngữ |
 | `smart-home-backend/cloud_llm.py` | Kết nối HTTP REST tới Google Gemini & Groq Cloud kèm cơ chế tự chuyển dự phòng |
 | `smart-home-backend/web_search.py` | Tìm kiếm thông tin thời gian thực qua `ddgs` |
 | `smart-home-backend/time_manager.py` | Đồng hồ thời gian thực TP.HCM (`Asia/Ho_Chi_Minh`, `UTC+07:00`) |
-| `smart-home-backend/frontend-web/` | Giao diện Web HTML/CSS/JS thuần (`index.html`, `style.css`, `app.js`) phục vụ tại `/app/` |
+| `smart-home-backend/frontend-web/` | Giao diện Web HTML/CSS/JS thuần (`index.html`, `style.css`, `app.js`, `logo.png`) tông Vàng Cam phục vụ tại `/app/` |
 | `smart-home-backend/.env.example` | File biến môi trường mẫu an toàn (không chứa API key hay mật khẩu thật) |
 | `smart-home-backend/API_FOR_FRONTEND.md` | Tài liệu bàn giao chi tiết các API và gói tin WebSocket cho Frontend |
 | `smart-home-backend/Dockerfile` & `docker-compose.yml` | Bộ đóng gói Docker chạy 24/7 (tùy chọn kèm MQTT Broker Mosquitto) |

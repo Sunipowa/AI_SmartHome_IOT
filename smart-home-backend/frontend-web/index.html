@@ -4,13 +4,14 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Quản Gia AI — Smart Home</title>
+  <link rel="icon" type="image/png" href="/app/logo.png?v=3" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./style.css" />
+  <link rel="stylesheet" href="./style.css?v=3" />
 </head>
 <body>
   <div class="app-shell">
@@ -23,7 +24,15 @@
     <aside id="sidebar" class="sidebar" aria-label="Bảng điều khiển Smart Home">
       <div class="sidebar-header">
         <div class="brand">
-          <span class="brand-sparkle" aria-hidden="true">✦</span>
+          <!-- Logo chính thức của hệ thống Smart Home -->
+          <div class="brand-logo-slot" id="brandLogoSlot" aria-label="Logo Smart Home">
+            <img
+              src="/app/logo.png?v=3"
+              alt="Smart Home Logo"
+              class="brand-logo-img"
+              onerror="this.style.display='none'; this.parentElement.classList.add('logo-missing');"
+            />
+          </div>
           <div class="brand-text">
             <span class="brand-title">Smart Home</span>
             <span class="brand-subtitle">Quản gia AI · IoT</span>
@@ -70,6 +79,28 @@
           </div>
           <div id="sessionsList" class="sessions-list">
             <span class="control-meta">Chưa có cuộc trò chuyện nào được lưu.</span>
+          </div>
+        </section>
+
+        <!-- Khu vực 0.5: Lịch hẹn đang chờ (hủy nhanh 1 chạm) -->
+        <section class="panel" id="schedulesPanel">
+          <div class="panel-header">
+            <h2 class="panel-title">Lịch hẹn (<span id="schedulesCount">0</span>)</h2>
+            <button
+              id="refreshSchedulesBtn"
+              class="mini-icon-btn"
+              type="button"
+              title="Làm mới danh sách lịch hẹn"
+              aria-label="Làm mới danh sách lịch hẹn"
+            >
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                <polyline points="21 3 21 9 15 9" />
+              </svg>
+            </button>
+          </div>
+          <div id="schedulesList" class="schedules-list">
+            <span class="control-meta">Chưa có lịch hẹn nào đang chờ.</span>
           </div>
         </section>
 
@@ -223,6 +254,17 @@
                   aria-label="Tốc độ giọng đọc"
                 />
                 <span id="rangeSpeechRateVal" class="range-val">1.05x</span>
+              </div>
+              <div class="autonomy-actions-row" style="margin-top: 8px;">
+                <button
+                  id="sidebarTestSpeakerBtn"
+                  class="train-btn"
+                  type="button"
+                  title="Phát thử giọng nói Quản gia AI"
+                  aria-label="Test loa Quản gia AI"
+                >
+                  🔊 Test loa
+                </button>
               </div>
             </div>
           </div>
@@ -414,6 +456,17 @@
             <span id="topbarSpeakLabel" class="voice-pill-label">Tự đọc</span>
           </button>
           <button
+            id="testSpeakerBtn"
+            class="voice-pill-btn"
+            type="button"
+            title="Kiểm tra loa Quản gia AI"
+            aria-label="Test loa Quản gia AI"
+            aria-pressed="false"
+          >
+            <span aria-hidden="true">🔉</span>
+            <span class="voice-pill-label">Test loa</span>
+          </button>
+          <button
             id="topbarThemeBtn"
             class="icon-btn"
             type="button"
@@ -439,11 +492,31 @@
         </button>
       </div>
 
+      <!-- Thanh thông báo khi trình duyệt chặn tự phát âm thanh (Autoplay Blocked) -->
+      <div
+        id="autoplayBlockedBanner"
+        class="autoplay-banner hidden"
+        role="button"
+        tabindex="0"
+        aria-live="polite"
+        style="display:none;align-items:center;justify-content:space-between;gap:10px;margin:8px 16px 0;padding:8px 14px;border-radius:10px;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.45);color:inherit;font-size:0.875rem;font-weight:500;cursor:pointer;"
+      >
+        <span id="autoplayBlockedText">🔇 Trình duyệt đang chặn tự phát tiếng — bấm vào đây để bật âm thanh</span>
+        <span style="padding:3px 10px;border-radius:999px;background:rgba(245,158,11,0.25);font-size:0.78rem;font-weight:600;white-space:nowrap;">Bật âm thanh</span>
+      </div>
+
       <!-- Danh sách tin nhắn & Màn hình chào -->
       <section id="chatViewport" class="chat-viewport" aria-live="polite">
         <!-- Trạng thái chào mừng khi chưa có tin nhắn -->
         <div id="welcomeView" class="welcome-view">
-          <div class="welcome-sparkle" aria-hidden="true">✦</div>
+          <div class="welcome-logo-slot" aria-label="Logo Smart Home">
+            <img
+              src="/app/logo.png?v=3"
+              alt="Smart Home Logo"
+              class="welcome-logo-img"
+              onerror="this.style.display='none'; this.parentElement.classList.add('logo-missing');"
+            />
+          </div>
           <h2 class="welcome-heading">Xin chào bạn</h2>
           <p class="welcome-subtext">
             Tôi là Trợ lý Quản gia AI đồng hành cùng ngôi nhà thông minh của bạn. Hãy nhập yêu cầu bằng tiếng Việt hoặc chọn nhanh một lệnh bên dưới.
@@ -539,6 +612,9 @@
   <!-- Toast thông báo nổi -->
   <div id="toastContainer" class="toast-container" aria-live="assertive"></div>
 
-  <script src="./app.js"></script>
+  <!-- Phần tử phát âm thanh cố định duy nhất cho Quản gia AI -->
+  <audio id="butlerAudio" playsinline preload="auto"></audio>
+
+  <script src="./app.js?v=6"></script>
 </body>
 </html>

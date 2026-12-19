@@ -23,6 +23,7 @@ import contextlib
 from datetime import datetime, timedelta
 import logging
 import os
+import random
 import threading
 import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Union
@@ -47,12 +48,13 @@ SENSITIVE_DEVICES = {"door"}
 AWAY_MONITORED_LOCATIONS = {"living_room", "bedroom", "balcony"}
 
 LOCATION_LABELS_VI = {
-    "gate": "cổng",
+    "gate": "cổng chính",
+    "front_door": "cửa trước",
     "yard": "sân",
     "balcony": "ban công",
     "living_room": "phòng khách",
     "bedroom": "phòng ngủ",
-    "kitchen": "bếp",
+    "kitchen": "nhà bếp",
     "bathroom": "phòng tắm",
 }
 
@@ -475,22 +477,22 @@ async def evaluate_safety_reflex(
     now_info = time_info or get_hcm_time()
     hhmm = now_info["time"][:5]
 
-    # 1. Khí gas rò rỉ tại bếp
+    # 1. Khí gas rò rỉ tại nhà bếp
     if loc == "kitchen" and sen == "gas":
         is_danger, numeric_val = _is_gas_dangerous(raw_value)
         if is_danger and not _should_debounce_safety(loc, sen, "gas_leak", numeric_val, force=force):
             action_res = await execute_device_fn("kitchen", "fan", "ON", 100, "autonomy_safety")
             mqtt_pub = bool(action_res.get("mqtt_published", False))
-            val_display = _format_num_display(numeric_val, raw_value, "ppm")
-            action_note = (
-                "Tôi đã tự động kích hoạt quạt bếp mức 100% để thông gió, bạn hãy kiểm tra ngay nhé!"
-                if mqtt_pub
-                else "Tôi đã ghi nhận lệnh kích hoạt quạt bếp mức 100% để thông gió (hiện chưa kết nối với hệ thống nên thiết bị chưa thể thực thi), bạn hãy kiểm tra ngay nhé!"
-            )
-            report_text = (
-                f"Cảnh báo khẩn cấp lúc {hhmm}: Cảm biến khí gas tại Bếp đo được {val_display} "
-                f"(vượt ngưỡng an toàn 400 ppm). {action_note}"
-            )
+            if mqtt_pub:
+                report_text = (
+                    f"Cảnh báo khẩn cấp! Lúc {hhmm}, tôi phát hiện dấu hiệu rò rỉ khí gas trong nhà bếp. "
+                    "Tôi đã tự động bật quạt hút ở mức cao nhất — bạn tuyệt đối không bật lửa hay công tắc điện và hãy kiểm tra van gas ngay nhé!"
+                )
+            else:
+                report_text = (
+                    f"Cảnh báo khẩn cấp! Lúc {hhmm}, tôi phát hiện dấu hiệu rò rỉ khí gas trong nhà bếp. "
+                    "Tôi đã kích hoạt lệnh bật quạt hút ở mức cao nhất nhưng hiện thiết bị chưa kết nối với hệ thống — bạn tuyệt đối không bật lửa hay công tắc điện và hãy kiểm tra van gas ngay nhé!"
+                )
             tool_action = {
                 "tool": "control_device",
                 "args": {"location": "kitchen", "device": "fan", "state": "ON", "value": 100},
@@ -520,12 +522,11 @@ async def evaluate_safety_reflex(
             and numeric_temp >= TEMP_DANGER_THRESHOLD_C
             and not _should_debounce_safety(loc, sen, "high_temp", numeric_temp, force=force)
         ):
-            loc_title = LOCATION_LABELS_VI.get(loc, loc).capitalize()
+            loc_lower = LOCATION_LABELS_VI.get(loc, loc)
             temp_num = int(numeric_temp) if float(numeric_temp).is_integer() else round(numeric_temp, 1)
             report_text = (
-                f"Cảnh báo khẩn cấp lúc {hhmm}: Cảm biến nhiệt độ tại {loc_title} đo được {temp_num}°C "
-                f"(vượt ngưỡng an toàn 45°C), có nguy cơ cháy hoặc quá nhiệt bất thường. "
-                f"Bạn hãy kiểm tra khu vực {loc_title} ngay nhé!"
+                f"Cảnh báo khẩn cấp! Lúc {hhmm}, khu vực {loc_lower} đang có nhiệt độ tăng cao bất thường, "
+                "tiềm ẩn nguy cơ quá nhiệt hoặc cháy. Bạn hãy kiểm tra ngay để đảm bảo an toàn nhé!"
             )
             payload = await _emit_emergency_report(
                 alert_type="high_temp",
@@ -548,10 +549,10 @@ async def evaluate_safety_reflex(
     modes = get_autonomy_modes()
     if modes["away_mode"] and sen == "pir" and loc in AWAY_MONITORED_LOCATIONS:
         if _is_pir_triggered(raw_value) and not _should_debounce_safety(loc, sen, "intrusion", 1.0, force=force):
-            loc_title = LOCATION_LABELS_VI.get(loc, loc).capitalize()
+            loc_lower = LOCATION_LABELS_VI.get(loc, loc)
             report_text = (
-                f"Cảnh báo an ninh lúc {hhmm} (Chế độ Vắng nhà): Cảm biến chuyển động tại {loc_title} "
-                f"phát hiện có người di chuyển. Bạn hãy kiểm tra ngay khu vực {loc_title} nhé!"
+                f"Cảnh báo an ninh! Lúc {hhmm}, tôi vừa phát hiện có người di chuyển bất thường ở khu vực {loc_lower}. "
+                "Bạn kiểm tra camera ngay để đảm bảo an toàn nhé."
             )
             payload = await _emit_emergency_report(
                 alert_type="intrusion",
@@ -581,7 +582,6 @@ async def evaluate_safety_reflex(
             force=force,
             cooldown_seconds=SW420_COOLDOWN_SECONDS,
         ):
-            loc_title = LOCATION_LABELS_VI.get(loc, loc).capitalize()
             other_dict, other_text = _summarize_other_sensors(sensor_snapshot)
 
             # Ghi nhận sự kiện khẩn cấp vào bảng action_logs trong smart_home.db
@@ -599,11 +599,18 @@ async def evaluate_safety_reflex(
             except Exception as exc:
                 logger.warning("Không thể ghi action_logs sự kiện SW-420: %s", exc)
 
+            # Chỉ nhắc thêm về bếp/gas bằng lời tự nhiên nếu thực sự đang có dấu hiệu bất thường gas
+            gas_raw = (sensor_snapshot or {}).get("kitchen", {}).get("gas", 0)
+            gas_danger, _ = _is_gas_dangerous(gas_raw)
+            gas_extra_note = (
+                " Ngoài ra, khu vực nhà bếp hiện cũng có dấu hiệu rò rỉ khí gas, bạn nhớ chú ý khóa van gas nếu an toàn nhé."
+                if gas_danger
+                else ""
+            )
+
             report_text = (
-                f"Cảnh báo khẩn cấp động đất / rung chấn lúc {now_info['formatted']} (giờ TP.HCM): "
-                f"Cảm biến rung SW-420 tại {loc_title} phát hiện rung chấn mạnh ({vib_eval['display_value']}). "
-                f"Tổng hợp nhanh các cảm biến khác trong nhà: {other_text}. "
-                f"Bạn hãy giữ bình tĩnh, tránh xa cửa kính và vật dễ rơi, chú ý ngắt nguồn điện hoặc khóa van gas nếu an toàn và di chuyển ngay tới vị trí trú ẩn an toàn nhé!"
+                f"Cảnh báo khẩn cấp! Lúc {hhmm}, ngôi nhà vừa ghi nhận rung chấn mạnh, có khả năng xảy ra động đất. "
+                f"Bạn hãy lập tức tránh xa cửa kính và vật dễ rơi, chú ý an toàn điện rồi tìm nơi trú ẩn ngay nhé!{gas_extra_note}"
             )
             payload = await _emit_emergency_report(
                 alert_type="earthquake",
@@ -669,15 +676,16 @@ async def evaluate_safety_reflex(
             if modes["auto_mode"]:
                 action_res = await execute_device_fn(target_light_loc, "light", "ON", 100, "autonomy_routine")
                 mqtt_pub = bool(action_res.get("mqtt_published", False))
-                action_note = (
-                    f"Tôi đã tự động bật đèn tại {target_loc_vi} cho bạn rồi nhé."
-                    if mqtt_pub
-                    else f"Tôi đã tự động ghi nhận lệnh bật đèn tại {target_loc_vi} cho bạn (hiện chưa kết nối với hệ thống nên thiết bị chưa thể thực thi)."
-                )
-                msg_text = (
-                    f"Thông báo ánh sáng lúc {hhmm}: Cảm biến ánh sáng tại {loc_title} ghi nhận trời đã tối / thiếu sáng "
-                    f"(chỉ số: {cds_eval['display_value']}). {action_note}"
-                )
+                if mqtt_pub:
+                    msg_text = random.choice([
+                        f"Trời bắt đầu tối rồi, tôi đã tự bật đèn {target_loc_vi} lên cho sáng nhà nhé.",
+                        f"Thấy {target_loc_vi} hơi tối nên tôi đã tự bật đèn lên giúp bạn rồi nhé.",
+                    ])
+                else:
+                    msg_text = (
+                        f"Trời bắt đầu tối rồi, tôi muốn tự bật đèn {target_loc_vi} lên cho sáng nhà "
+                        "nhưng hiện thiết bị chưa kết nối với hệ thống nên chưa bật được ngay."
+                    )
                 tool_action = {
                     "tool": "control_device",
                     "args": {"location": target_light_loc, "device": "light", "state": "ON", "value": 100},
@@ -721,11 +729,11 @@ async def evaluate_safety_reflex(
                 logger.info("CDS AUTO LIGHT: %s thiếu sáng (%s) -> bật đèn %s.", loc, raw_value, target_light_loc)
                 return event_payload
 
-            # Nếu auto_mode=False: gửi cảnh báo nhẹ vào đoạn chat kèm gợi ý bật đèn
-            msg_text = (
-                f"Thông báo ánh sáng lúc {hhmm}: Trời đã tối hoặc khu vực {loc_lower} đang thiếu sáng "
-                f"(chỉ số ánh sáng hiện tại: {cds_eval['display_value']}). Bạn có muốn tôi bật đèn {target_loc_vi} không?"
-            )
+            # Nếu auto_mode=False: gửi thông báo tự nhiên kèm gợi ý bật đèn
+            msg_text = random.choice([
+                f"{loc_title} hiện đang hơi tối, bạn có muốn tôi bật đèn lên không?",
+                f"Trời ở {loc_lower} bắt đầu tối rồi, bạn có cần tôi bật đèn {target_loc_vi} lên không?",
+            ])
             suggested_action = {
                 "location": target_light_loc,
                 "device": "light",

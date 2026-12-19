@@ -1,34 +1,39 @@
 /* ==========================================================================
-   Smart Home AI Butler — Gemini-Inspired Modern UI (Dark & Light Themes)
+   Smart Home AI Butler — Warm Amber / Orange Modern UI (Dark & Light Themes)
    ========================================================================== */
 
 :root {
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 
-  /* Dark theme (mặc định giống Gemini) */
+  /* Dark theme (Warm Amber / Orange) */
   --bg-main: #131314;
-  --bg-sidebar: #1e1f20;
-  --bg-surface: #282a2c;
-  --bg-surface-hover: #333537;
-  --bg-input: #1e1f20;
-  --bg-user-bubble: #282a2c;
-  --bg-action-card: #1b1d1f;
+  --bg-sidebar: #1c1b19;
+  --bg-surface: #272522;
+  --bg-surface-hover: #33302b;
+  --bg-input: #1f1e1b;
+  --bg-user-bubble: rgba(245, 158, 11, 0.16);
+  --bg-action-card: #1b1a18;
 
-  --text-primary: #e3e3e3;
-  --text-secondary: #9aa0a6;
-  --text-muted: #767b81;
+  --text-primary: #ece9e4;
+  --text-secondary: #a8a29e;
+  --text-muted: #78716c;
 
   --border-subtle: rgba(255, 255, 255, 0.08);
   --border-strong: rgba(255, 255, 255, 0.16);
 
-  --accent-blue: #8ab4f8;
-  --accent-blue-solid: #4285f4;
-  --accent-gradient: linear-gradient(135deg, #4285f4 0%, #9b72cb 52%, #d96570 100%);
+  --accent-primary: #f59e0b;
+  --accent-secondary: #ea580c;
+  --accent-hover: #d97706;
+  --accent-soft: rgba(245, 158, 11, 0.14);
+  --accent-border: rgba(245, 158, 11, 0.42);
+  --accent-blue: #fbbf24;
+  --accent-blue-solid: #f59e0b;
+  --accent-gradient: linear-gradient(135deg, #f59e0b 0%, #ea580c 100%);
 
   --status-ok: #34a853;
   --status-ok-bg: rgba(52, 168, 83, 0.14);
-  --status-warn: #fbbc04;
-  --status-warn-bg: rgba(251, 188, 4, 0.14);
+  --status-warn: #f59e0b;
+  --status-warn-bg: rgba(245, 158, 11, 0.16);
   --status-err: #ea4335;
   --status-err-bg: rgba(234, 67, 53, 0.16);
 
@@ -42,31 +47,37 @@
 
 [data-theme="light"] {
   --bg-main: #ffffff;
-  --bg-sidebar: #f0f4f9;
-  --bg-surface: #e9eef6;
-  --bg-surface-hover: #dde3ea;
-  --bg-input: #f0f4f9;
-  --bg-user-bubble: #e9eef6;
-  --bg-action-card: #f8fafd;
+  --bg-sidebar: #faf8f5;
+  --bg-surface: #f5f0e8;
+  --bg-surface-hover: #ece4d8;
+  --bg-input: #faf7f2;
+  --bg-user-bubble: #fef3c7;
+  --bg-action-card: #fffbeb;
 
-  --text-primary: #1f1f1f;
-  --text-secondary: #444746;
-  --text-muted: #747775;
+  --text-primary: #1c1917;
+  --text-secondary: #57534e;
+  --text-muted: #78716c;
 
-  --border-subtle: rgba(0, 0, 0, 0.08);
-  --border-strong: rgba(0, 0, 0, 0.16);
+  --border-subtle: rgba(28, 25, 23, 0.09);
+  --border-strong: rgba(28, 25, 23, 0.18);
 
-  --accent-blue: #1a73e8;
-  --accent-blue-solid: #1a73e8;
+  --accent-primary: #f59e0b;
+  --accent-secondary: #ea580c;
+  --accent-hover: #d97706;
+  --accent-soft: #fef3c7;
+  --accent-border: rgba(217, 119, 6, 0.45);
+  --accent-blue: #b45309;
+  --accent-blue-solid: #d97706;
+  --accent-gradient: linear-gradient(135deg, #f59e0b 0%, #ea580c 100%);
 
   --status-ok: #188038;
   --status-ok-bg: rgba(24, 128, 56, 0.12);
-  --status-warn: #b06000;
-  --status-warn-bg: rgba(242, 153, 0, 0.14);
+  --status-warn: #b45309;
+  --status-warn-bg: #fef3c7;
   --status-err: #d93025;
   --status-err-bg: rgba(217, 48, 37, 0.12);
 
-  --shadow-soft: 0 6px 24px rgba(0, 0, 0, 0.08);
+  --shadow-soft: 0 6px 24px rgba(28, 25, 23, 0.08);
 }
 
 *,
@@ -137,18 +148,39 @@ textarea {
   gap: 10px;
 }
 
-.brand-sparkle {
+/* Khung logo chính thức của Smart Home (PNG nền trong suốt, nổi bật cả Dark & Light Mode) */
+.brand-logo-slot {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 12px;
-  background: var(--accent-gradient);
-  color: #ffffff;
-  font-size: 18px;
-  font-weight: 700;
-  box-shadow: 0 2px 10px rgba(66, 133, 244, 0.35);
+  width: 44px;
+  height: 40px;
+  padding: 3px 4px;
+  flex-shrink: 0;
+  border-radius: 11px;
+  border: 1px solid rgba(245, 158, 11, 0.42);
+  background: var(--accent-soft);
+  overflow: hidden;
+  box-shadow: 0 2px 10px rgba(245, 158, 11, 0.18);
+}
+
+.brand-logo-slot.logo-missing {
+  background: var(--accent-soft);
+  border: 1px dashed var(--accent-border);
+  box-shadow: none;
+}
+
+.brand-logo-img {
+  width: 38px;
+  height: 38px;
+  object-fit: contain;
+  display: block;
+  filter: invert(1) brightness(1.08);
+  transition: filter var(--transition);
+}
+
+[data-theme="light"] .brand-logo-img {
+  filter: none;
 }
 
 .brand-text {
@@ -410,28 +442,28 @@ textarea {
 }
 
 .sensor-card.sensor-cds-dark {
-  border-color: rgba(99, 102, 241, 0.65);
-  background: linear-gradient(135deg, rgba(30, 41, 82, 0.85), rgba(15, 23, 42, 0.92));
+  border-color: rgba(234, 88, 12, 0.55);
+  background: linear-gradient(135deg, rgba(67, 20, 7, 0.65), rgba(28, 25, 23, 0.92));
 }
 
 .sensor-card.sensor-cds-dark .sensor-label,
 .sensor-card.sensor-cds-dark .sensor-time {
-  color: #cbd5e1;
+  color: #d6d3d1;
 }
 
 .sensor-card.sensor-cds-dark .sensor-status-text {
-  color: #a5b4fc;
+  color: #fbbf24;
 }
 
 .sensor-card.sensor-cds-dark .sensor-chip-val {
-  background: rgba(99, 102, 241, 0.22);
-  border-color: rgba(165, 180, 252, 0.4);
-  color: #e0e7ff;
+  background: rgba(245, 158, 11, 0.2);
+  border-color: rgba(251, 191, 36, 0.4);
+  color: #fef3c7;
 }
 
 [data-theme="light"] .sensor-card.sensor-cds-dark {
-  border-color: rgba(67, 56, 202, 0.55);
-  background: linear-gradient(135deg, #1e293b, #312e81);
+  border-color: rgba(217, 119, 6, 0.55);
+  background: linear-gradient(135deg, #292524, #451a03);
 }
 
 /* SW-420 Vibration / Earthquake states */
@@ -474,8 +506,10 @@ textarea {
 
 /* Sensor alert bubble (CDS low light gentle alert) */
 .message-bubble.sensor-alert-bubble {
-  border: 1px solid rgba(99, 102, 241, 0.45);
-  background: linear-gradient(135deg, rgba(99, 102, 241, 0.14), var(--bg-surface));
+  padding: 11px 15px;
+  border-radius: 14px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
 }
 
 .route-badge.route-emergency {
@@ -767,18 +801,36 @@ textarea {
   display: none;
 }
 
-.welcome-sparkle {
+.welcome-logo-slot {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 54px;
-  height: 54px;
-  border-radius: 18px;
-  background: var(--accent-gradient);
-  color: #ffffff;
-  font-size: 28px;
-  margin-bottom: 18px;
-  box-shadow: 0 8px 26px rgba(66, 133, 244, 0.32);
+  width: 100px;
+  height: 76px;
+  padding: 8px 10px;
+  margin-bottom: 16px;
+  border-radius: 20px;
+  border: 1px solid rgba(245, 158, 11, 0.42);
+  background: var(--accent-soft);
+  overflow: hidden;
+  box-shadow: 0 8px 24px rgba(245, 158, 11, 0.2);
+}
+
+.welcome-logo-slot.logo-missing {
+  display: none;
+}
+
+.welcome-logo-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  filter: invert(1) brightness(1.08);
+  transition: filter var(--transition);
+}
+
+[data-theme="light"] .welcome-logo-img {
+  filter: none;
 }
 
 .welcome-heading {
@@ -822,8 +874,8 @@ textarea {
 }
 
 .suggestion-chip:hover {
-  background: var(--bg-surface);
-  border-color: var(--border-strong);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
   transform: translateY(-1px);
 }
 
@@ -858,17 +910,31 @@ textarea {
 }
 
 .assistant-avatar {
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   border-radius: 50%;
   background: var(--accent-gradient);
   color: #ffffff;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 15px;
+  font-size: 13px;
   flex-shrink: 0;
-  margin-top: 2px;
+  margin-top: 3px;
+  box-shadow: 0 2px 10px rgba(245, 158, 11, 0.3);
+}
+
+.assistant-avatar-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #ffffff;
+  opacity: 0.92;
+}
+
+.assistant-avatar.assistant-avatar-alert {
+  background: linear-gradient(135deg, #ef4444, #b91c1c);
+  box-shadow: 0 2px 10px rgba(234, 67, 53, 0.38);
 }
 
 .message-body {
@@ -894,7 +960,7 @@ textarea {
   background: var(--bg-user-bubble);
   color: var(--text-primary);
   border-radius: 22px 22px 6px 22px;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--accent-border);
 }
 
 .role-assistant .message-bubble {
@@ -948,7 +1014,7 @@ textarea {
 }
 
 .mqtt-badge.mqtt-sensor {
-  background: rgba(66, 133, 244, 0.14);
+  background: var(--accent-soft);
   color: var(--accent-blue);
 }
 
@@ -1021,7 +1087,8 @@ textarea {
 }
 
 .composer-pill:focus-within {
-  border-color: var(--accent-blue);
+  border-color: var(--accent-primary);
+  box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow-soft);
 }
 
 .composer-input {
@@ -1047,17 +1114,19 @@ textarea {
   height: 40px;
   border-radius: 50%;
   border: none;
-  background: var(--accent-blue-solid);
+  background: var(--accent-gradient);
   color: #ffffff;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
   cursor: pointer;
-  transition: opacity var(--transition), transform var(--transition), background var(--transition);
+  transition: opacity var(--transition), transform var(--transition), background var(--transition), box-shadow var(--transition);
 }
 
 .send-btn:hover:not(:disabled) {
+  background: var(--accent-hover);
+  box-shadow: 0 4px 14px rgba(245, 158, 11, 0.4);
   transform: scale(1.05);
 }
 
@@ -1109,8 +1178,8 @@ textarea {
 }
 
 .voice-pill-btn.active {
-  border-color: rgba(66, 133, 244, 0.45);
-  background: rgba(66, 133, 244, 0.14);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
   color: var(--accent-blue);
 }
 
@@ -1199,15 +1268,20 @@ textarea {
 }
 
 .route-badge.route-gemini {
-  background: rgba(138, 180, 248, 0.14);
-  border-color: rgba(138, 180, 248, 0.38);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
   color: var(--accent-blue);
 }
 
 .route-badge.route-groq {
-  background: var(--status-warn-bg);
-  border-color: rgba(251, 188, 4, 0.35);
-  color: var(--status-warn);
+  background: rgba(234, 88, 12, 0.15);
+  border-color: rgba(234, 88, 12, 0.4);
+  color: #fb923c;
+}
+
+[data-theme="light"] .route-badge.route-groq {
+  background: #ffedd5;
+  color: #c2410c;
 }
 
 .route-badge.route-fallback {
@@ -1217,13 +1291,9 @@ textarea {
 }
 
 .route-badge.route-websearch {
-  background: rgba(155, 114, 203, 0.15);
-  border-color: rgba(155, 114, 203, 0.4);
-  color: #c58af9;
-}
-
-[data-theme="light"] .route-badge.route-websearch {
-  color: #7627bb;
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-blue);
 }
 
 .sources-box {
@@ -1297,8 +1367,8 @@ textarea {
 }
 
 .speak-msg-btn.speaking {
-  background: rgba(66, 133, 244, 0.16);
-  border-color: var(--accent-blue);
+  background: var(--accent-soft);
+  border-color: var(--accent-primary);
   color: var(--accent-blue);
 }
 
@@ -1348,7 +1418,8 @@ textarea {
 }
 
 .voice-select:focus {
-  border-color: var(--accent-blue);
+  border-color: var(--accent-primary);
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 .autonomy-actions-row {
@@ -1360,17 +1431,18 @@ textarea {
   width: 100%;
   padding: 8px 12px;
   border-radius: 999px;
-  border: 1px solid rgba(66, 133, 244, 0.45);
-  background: rgba(66, 133, 244, 0.14);
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
   color: var(--accent-blue);
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
-  transition: background var(--transition), transform var(--transition);
+  transition: background var(--transition), border-color var(--transition), transform var(--transition);
 }
 
 .train-btn:hover:not(:disabled) {
-  background: rgba(66, 133, 244, 0.24);
+  background: rgba(245, 158, 11, 0.24);
+  border-color: var(--accent-primary);
 }
 
 .train-btn:disabled {
@@ -1473,8 +1545,8 @@ textarea {
 .message-bubble.proactive-bubble {
   padding: 11px 15px;
   border-radius: 14px;
-  background: rgba(66, 133, 244, 0.1);
-  border: 1px solid rgba(66, 133, 244, 0.3);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
 }
 
 .suggestion-actions {
@@ -1487,11 +1559,16 @@ textarea {
   padding: 6px 14px;
   border-radius: 999px;
   border: none;
-  background: var(--accent-blue-solid);
+  background: var(--accent-gradient);
   color: #ffffff;
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
+  transition: background var(--transition), opacity var(--transition);
+}
+
+.suggestion-approve-btn:hover {
+  background: var(--accent-hover);
 }
 
 .suggestion-dismiss-btn {
@@ -1533,8 +1610,8 @@ textarea {
 }
 
 .session-item.active {
-  border-color: var(--accent-blue);
-  background: rgba(66, 133, 244, 0.14);
+  border-color: var(--accent-primary);
+  background: var(--accent-soft);
 }
 
 .session-item-main {
@@ -1576,6 +1653,70 @@ textarea {
 }
 
 .session-delete-btn:hover {
+  background: var(--status-err-bg);
+  color: var(--status-err);
+}
+
+/* Lịch hẹn đang chờ (Timers / Schedules) */
+.schedules-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 155px;
+  overflow-y: auto;
+}
+
+.schedule-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--accent-border);
+}
+
+.schedule-item-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.schedule-item-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.schedule-item-time {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-blue);
+}
+
+.schedule-cancel-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 16px;
+  line-height: 1;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background var(--transition), color var(--transition);
+}
+
+.schedule-cancel-btn:hover {
   background: var(--status-err-bg);
   color: var(--status-err);
 }

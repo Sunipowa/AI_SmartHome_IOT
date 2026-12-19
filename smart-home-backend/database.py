@@ -17,9 +17,14 @@ import re
 import sqlite3
 import threading
 import time
+import unicodedata
+import uuid
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
+
+from time_manager import HCM_TZ, get_hcm_datetime
 
 logger = logging.getLogger("smart-home-backend.db")
 
@@ -34,6 +39,8 @@ VALID_ACTION_SOURCES = {
     "autonomy_safety",
     "autonomy_routine",
     "emergency_auto",
+    "scene",
+    "schedule",
 }
 SENSOR_DEDUP_WINDOW_SECONDS = 60.0
 DEFAULT_QUERY_LIMIT = 50
@@ -117,6 +124,26 @@ CREATE TABLE IF NOT EXISTS chat_messages (
     timestamp_hcm  TEXT    NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_chat_messages_session_id ON chat_messages(session_id, id);
+
+CREATE TABLE IF NOT EXISTS scenes (
+    id             TEXT PRIMARY KEY,
+    name           TEXT NOT NULL,
+    triggers_json  TEXT NOT NULL,
+    actions_json   TEXT NOT NULL,
+    reply_template TEXT NOT NULL,
+    created_at     TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS scheduled_tasks (
+    id           TEXT PRIMARY KEY,
+    description  TEXT NOT NULL,
+    actions_json TEXT NOT NULL,
+    execute_at   TEXT NOT NULL,
+    status       TEXT NOT NULL DEFAULT 'pending',
+    session_id   TEXT NOT NULL DEFAULT 'default',
+    created_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_status_exec ON scheduled_tasks(status, execute_at);
 """
 
 
@@ -202,6 +229,9 @@ def init_db() -> Dict[str, Any]:
         journal_mode = conn.execute("PRAGMA journal_mode = WAL").fetchone()[0]
         conn.executescript(SCHEMA_SQL)
         conn.commit()
+    seeded = seed_default_scenes()
+    if seeded:
+        logger.info("Đã khởi tạo %d kịch bản mặc định trong bảng scenes.", seeded)
     logger.info("SQLite sẵn sàng tại %s (journal_mode=%s)", DB_PATH, journal_mode)
     return {"path": str(DB_PATH), "journal_mode": journal_mode}
 
@@ -691,3 +721,342 @@ def get_latest_session_id() -> str:
             "SELECT session_id FROM chat_sessions ORDER BY updated_at_hcm DESC, rowid DESC LIMIT 1"
         ).fetchone()
     return str(row["session_id"]) if row else "default"
+
+
+# ------------------------------------------------------------------------------
+# Kịch bản gộp (scenes) & Hẹn giờ tự nhiên (scheduled_tasks)
+# ------------------------------------------------------------------------------
+DEFAULT_SCENES: List[Dict[str, Any]] = [
+    {
+        "id": "sleep_mode",
+        "name": "Đi ngủ",
+        "triggers": [
+            "đi ngủ",
+            "tôi đi ngủ đây",
+            "đi ngủ thôi",
+            "chế độ đi ngủ",
+            "chúc ngủ ngon",
+            "ngủ thôi",
+            "tắt đèn đi ngủ",
+        ],
+        "actions": [
+            {"device": "light", "location": "living_room", "action": "OFF", "value": 0},
+            {"device": "light", "location": "kitchen", "action": "OFF", "value": 0},
+            {"device": "fan", "location": "kitchen", "action": "OFF", "value": 0},
+            {"device": "fan", "location": "bathroom", "action": "OFF", "value": 0},
+        ],
+        "reply_template": (
+            "Chúc bạn ngủ ngon nhé! Tôi đã bật chế độ đi ngủ, tắt các đèn và quạt không cần thiết trong nhà giúp bạn rồi."
+        ),
+    },
+    {
+        "id": "away_mode",
+        "name": "Ra ngoài",
+        "triggers": [
+            "ra ngoài",
+            "tôi ra ngoài nhé",
+            "tôi đi ra ngoài",
+            "chế độ ra ngoài",
+            "chế độ vắng nhà",
+            "đi làm đây",
+            "rời khỏi nhà",
+        ],
+        "actions": [
+            {"device": "light", "location": "living_room", "action": "OFF", "value": 0},
+            {"device": "light", "location": "kitchen", "action": "OFF", "value": 0},
+            {"device": "fan", "location": "kitchen", "action": "OFF", "value": 0},
+            {"device": "fan", "location": "bathroom", "action": "OFF", "value": 0},
+            {"device": "door", "location": "gate", "action": "CLOSE", "value": 0},
+        ],
+        "reply_template": (
+            "Bạn đi cẩn thận nhé! Tôi đã tắt các đèn quạt trong nhà, đóng cổng và bật chế độ trông nhà giúp bạn rồi."
+        ),
+    },
+    {
+        "id": "home_mode",
+        "name": "Về nhà",
+        "triggers": [
+            "về nhà",
+            "về nhà rồi",
+            "tôi về rồi",
+            "chế độ về nhà",
+            "về tới nhà rồi",
+        ],
+        "actions": [
+            {"device": "light", "location": "living_room", "action": "ON", "value": 100},
+            {"device": "fan", "location": "kitchen", "action": "ON", "value": 40},
+        ],
+        "reply_template": (
+            "Chào mừng bạn về nhà! Tôi đã bật đèn phòng khách và chuẩn bị không gian thoáng mát cho bạn rồi nhé."
+        ),
+    },
+    {
+        "id": "relax_mode",
+        "name": "Thư giãn",
+        "triggers": [
+            "thư giãn",
+            "chế độ thư giãn",
+            "nghỉ ngơi thôi",
+            "xem phim thôi",
+            "bật chế độ xem phim",
+        ],
+        "actions": [
+            {"device": "light", "location": "living_room", "action": "ON", "value": 35},
+            {"device": "light", "location": "kitchen", "action": "OFF", "value": 0},
+            {"device": "fan", "location": "kitchen", "action": "ON", "value": 35},
+        ],
+        "reply_template": (
+            "Tôi đã chuyển sang chế độ thư giãn với ánh sáng dịu nhẹ cho bạn rồi nhé, chúc bạn nghỉ ngơi thật thoải mái!"
+        ),
+    },
+]
+
+
+def _strip_accents_local(text: str) -> str:
+    s = str(text or "").replace("đ", "d").replace("Đ", "D")
+    return "".join(ch for ch in unicodedata.normalize("NFD", s) if unicodedata.category(ch) != "Mn").lower().strip()
+
+
+def _hydrate_scene(row: sqlite3.Row) -> Dict[str, Any]:
+    triggers = _parse_json(row["triggers_json"])
+    actions = _parse_json(row["actions_json"])
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "triggers": triggers if isinstance(triggers, list) else [],
+        "actions": actions if isinstance(actions, list) else [],
+        "reply_template": row["reply_template"],
+        "created_at": row["created_at"],
+    }
+
+
+def _hydrate_task(row: sqlite3.Row) -> Dict[str, Any]:
+    actions = _parse_json(row["actions_json"])
+    return {
+        "id": row["id"],
+        "description": row["description"],
+        "actions": actions if isinstance(actions, list) else [],
+        "execute_at": row["execute_at"],
+        "status": row["status"],
+        "session_id": row["session_id"],
+        "created_at": row["created_at"],
+    }
+
+
+def seed_default_scenes(created_at_iso: Optional[str] = None) -> int:
+    """Nạp 4 kịch bản mặc định (sleep_mode, away_mode, home_mode, relax_mode) nếu bảng scenes đang trống."""
+    now_iso = created_at_iso or get_hcm_datetime().isoformat()
+    with _write_lock, closing(_connect()) as conn:
+        count = conn.execute("SELECT COUNT(*) FROM scenes").fetchone()[0]
+        if count > 0:
+            return 0
+        for sc in DEFAULT_SCENES:
+            conn.execute(
+                """
+                INSERT INTO scenes (id, name, triggers_json, actions_json, reply_template, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    sc["id"],
+                    sc["name"],
+                    json.dumps(sc["triggers"], ensure_ascii=False),
+                    json.dumps(sc["actions"], ensure_ascii=False),
+                    sc["reply_template"],
+                    now_iso,
+                ),
+            )
+        conn.commit()
+    return len(DEFAULT_SCENES)
+
+
+def list_scenes() -> List[Dict[str, Any]]:
+    with closing(_connect()) as conn:
+        rows = conn.execute("SELECT * FROM scenes ORDER BY rowid ASC").fetchall()
+    return [_hydrate_scene(r) for r in rows]
+
+
+def get_scene(scene_id: str) -> Optional[Dict[str, Any]]:
+    sid = str(scene_id or "").strip()
+    if not sid:
+        return None
+    with closing(_connect()) as conn:
+        row = conn.execute("SELECT * FROM scenes WHERE id = ?", (sid,)).fetchone()
+    return _hydrate_scene(row) if row else None
+
+
+def upsert_scene(
+    scene_id: str,
+    name: str,
+    triggers: List[str],
+    actions: List[Dict[str, Any]],
+    reply_template: str,
+    created_at: Optional[str] = None,
+) -> Dict[str, Any]:
+    sid = re.sub(r"[^a-zA-Z0-9_\-]", "_", str(scene_id or "").strip().lower())
+    if not sid:
+        raise ValueError("Mã kịch bản (id) không được để trống.")
+    now_iso = created_at or get_hcm_datetime().isoformat()
+    with _write_lock, closing(_connect()) as conn:
+        existing = conn.execute("SELECT created_at FROM scenes WHERE id = ?", (sid,)).fetchone()
+        ts = existing["created_at"] if existing else now_iso
+        conn.execute(
+            """
+            INSERT INTO scenes (id, name, triggers_json, actions_json, reply_template, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                triggers_json = excluded.triggers_json,
+                actions_json = excluded.actions_json,
+                reply_template = excluded.reply_template
+            """,
+            (
+                sid,
+                str(name or sid).strip(),
+                json.dumps(list(triggers or []), ensure_ascii=False),
+                json.dumps(list(actions or []), ensure_ascii=False),
+                str(reply_template or f"Tôi đã kích hoạt chế độ {name} cho bạn rồi nhé.").strip(),
+                ts,
+            ),
+        )
+        conn.commit()
+    return get_scene(sid) or {}
+
+
+def delete_scene(scene_id: str) -> bool:
+    sid = str(scene_id or "").strip()
+    if not sid:
+        return False
+    with _write_lock, closing(_connect()) as conn:
+        cur = conn.execute("DELETE FROM scenes WHERE id = ?", (sid,))
+        conn.commit()
+    return int(cur.rowcount or 0) > 0
+
+
+def create_scheduled_task(
+    description: str,
+    actions: List[Dict[str, Any]],
+    execute_at: str,
+    session_id: str = "default",
+    created_at: Optional[str] = None,
+    task_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    tid = task_id or f"sch_{uuid.uuid4().hex[:10]}"
+    now_iso = created_at or get_hcm_datetime().isoformat()
+    sid = (session_id or "default").strip() or "default"
+    with _write_lock, closing(_connect()) as conn:
+        conn.execute(
+            """
+            INSERT INTO scheduled_tasks (id, description, actions_json, execute_at, status, session_id, created_at)
+            VALUES (?, ?, ?, ?, 'pending', ?, ?)
+            """,
+            (
+                tid,
+                str(description or "Tác vụ hẹn giờ").strip(),
+                json.dumps(list(actions or []), ensure_ascii=False),
+                str(execute_at),
+                sid,
+                now_iso,
+            ),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM scheduled_tasks WHERE id = ?", (tid,)).fetchone()
+    return _hydrate_task(row)
+
+
+def list_pending_tasks(session_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    sql = "SELECT * FROM scheduled_tasks WHERE status = 'pending'"
+    params: List[Any] = []
+    if session_id:
+        sql += " AND session_id = ?"
+        params.append(session_id)
+    sql += " ORDER BY execute_at ASC"
+    with closing(_connect()) as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return [_hydrate_task(r) for r in rows]
+
+
+def get_task_by_id(task_id: str) -> Optional[Dict[str, Any]]:
+    tid = str(task_id or "").strip()
+    if not tid:
+        return None
+    with closing(_connect()) as conn:
+        row = conn.execute("SELECT * FROM scheduled_tasks WHERE id = ?", (tid,)).fetchone()
+    return _hydrate_task(row) if row else None
+
+
+def get_due_tasks(now_hcm: Union[str, datetime]) -> List[Dict[str, Any]]:
+    """Lấy toàn bộ lịch pending đã đến hoặc quá giờ thực thi (execute_at <= now_hcm)."""
+    now_dt = (
+        datetime.fromisoformat(now_hcm).astimezone(HCM_TZ)
+        if isinstance(now_hcm, str)
+        else now_hcm.astimezone(HCM_TZ)
+    )
+    pending = list_pending_tasks()
+    due: List[Dict[str, Any]] = []
+    for task in pending:
+        try:
+            exec_dt = datetime.fromisoformat(task["execute_at"]).astimezone(HCM_TZ)
+            if exec_dt <= now_dt:
+                due.append(task)
+        except Exception:
+            continue
+    return due
+
+
+def update_task_status(task_id: str, status: str) -> bool:
+    tid = str(task_id or "").strip()
+    st = str(status or "").strip().lower()
+    if not tid or st not in {"pending", "executed", "cancelled"}:
+        return False
+    with _write_lock, closing(_connect()) as conn:
+        cur = conn.execute("UPDATE scheduled_tasks SET status = ? WHERE id = ?", (st, tid))
+        conn.commit()
+    return int(cur.rowcount or 0) > 0
+
+
+def cancel_task_by_id_or_keyword(identifier: str = "", cancel_all: bool = False) -> List[Dict[str, Any]]:
+    """Hủy lịch hẹn theo ID chính xác, theo từ khóa mô tả hoặc hủy toàn bộ lịch đang chờ."""
+    pending = list_pending_tasks()
+    if not pending:
+        return []
+
+    to_cancel: List[Dict[str, Any]] = []
+    ident = str(identifier or "").strip()
+
+    if cancel_all:
+        to_cancel = list(pending)
+    else:
+        # 1. Khớp đúng ID
+        exact = [t for t in pending if t["id"] == ident]
+        if exact:
+            to_cancel = exact
+        else:
+            # 2. Khớp theo từ khóa tiếng Việt không dấu trong description
+            kw_plain = _strip_accents_local(ident)
+            tokens = [tok for tok in re.findall(r"[0-9a-z]+", kw_plain) if len(tok) >= 2]
+            if tokens:
+                scored: List[Tuple[int, Dict[str, Any]]] = []
+                for t in pending:
+                    desc_plain = _strip_accents_local(t["description"])
+                    hits = sum(1 for tok in tokens if tok in desc_plain)
+                    if hits > 0:
+                        scored.append((hits, t))
+                scored.sort(key=lambda x: x[0], reverse=True)
+                if scored:
+                    best_hits = scored[0][0]
+                    to_cancel = [t for h, t in scored if h == best_hits]
+
+    if not to_cancel:
+        return []
+
+    with _write_lock, closing(_connect()) as conn:
+        for t in to_cancel:
+            conn.execute("UPDATE scheduled_tasks SET status = 'cancelled' WHERE id = ?", (t["id"],))
+        conn.commit()
+
+    cancelled: List[Dict[str, Any]] = []
+    for t in to_cancel:
+        t_copy = dict(t)
+        t_copy["status"] = "cancelled"
+        cancelled.append(t_copy)
+    return cancelled

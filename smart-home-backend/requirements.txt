@@ -7,3 +7,5 @@ python-dotenv
 websockets
 ddgs
 edge-tts
+rapidfuzz
+gTTS
